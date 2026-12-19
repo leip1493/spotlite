@@ -1,0 +1,12 @@
+# Atajos de desarrollo (no afectan a los binarios release de dist/).
+# Nota: los alias de cargo parten por espacios, así que `cargo watch -x "..."` se
+# escribe directo en la terminal (ver README › Desarrollo con feedback rápido).
+[alias]
+# Overlay en debug (incremental): `cargo ui` o `cargo ui -- --selftest`.
+ui = "run -p spotlite-app"
+# Overlay optimizado para pruebas reales sin LTO: `cargo ui-opt`.
+ui-opt = "run --profile dev-opt -p spotlite-app"
+# CLI en debug: `cargo cli search --limit 5 "ext:pdf itti"`.
+cli = "run -p spotlite-cli --"
+# CLI optimizado sin LTO.
+cli-opt = "run --profile dev-opt -p spotlite-cli --"

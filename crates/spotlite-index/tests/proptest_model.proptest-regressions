@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 2285bba5520ed8aa2b37b9c308df7082a0d1870652adf169cfb1bed74d66ae12 # shrinks to ops = [Upsert { path: "C:\\a", is_dir: false, size: 0, mtime: 0, file_id: 8 }, Upsert { path: "C:\\b", is_dir: false, size: 0, mtime: 0, file_id: 5 }, Rename { file_id: 5, new_path: "C:\\data.txt" }, Upsert { path: "C:\\data.txt", is_dir: false, size: 0, mtime: 0, file_id: 8 }], queries = [""]
+cc b1953e8ca1316009fb78c84a318d51bed31bb85a8bc8470e0f25317d4b6f87b8 # shrinks to ops = [Upsert { path: "C:\\a", is_dir: false, size: 0, mtime: 0, file_id: 3 }, Upsert { path: "D:\\data.txt", is_dir: false, size: 0, mtime: 0, file_id: 1 }, Rename { file_id: 3, new_path: "D:\\data.txt" }, Upsert { path: "D:\\data.txt", is_dir: false, size: 0, mtime: 0, file_id: 1 }], queries = [""]
+cc b13988498cc7ded0a91f265112dee65db327b33aec35aaa45c45455aa64765b2 # shrinks to ops = [Upsert { path: "D:\\data.txt", is_dir: false, size: 0, mtime: 0, file_id: 4 }, Upsert { path: "C:\\a", is_dir: false, size: 0, mtime: 0, file_id: 1 }, Rename { file_id: 1, new_path: "D:\\data.txt" }, Upsert { path: "D:\\data.txt", is_dir: false, size: 0, mtime: 0, file_id: 1 }], queries = [""]

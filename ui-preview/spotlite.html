@@ -1,0 +1,1965 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spotlite — mock UI</title>
+<style>
+  :root {
+    --panel: #181a20;
+    --text: #eef0f4;
+    --dim: #8c929e;
+    --accent: #6ea8fe;
+    --selected: #2c3e68;
+    --hover: #222630;
+    --match: #ffcd64;
+    --sep: #2a2e38;
+    --icon-file: #788496;
+    --font: "Ubuntu", "Segoe UI", system-ui, -apple-system, sans-serif;
+    --mono: "Cascadia Mono", "Consolas", "Ubuntu Mono", monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #0c0e13; color: var(--text);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+  .stage {
+    position: absolute; inset: 0; overflow: hidden;
+    background:
+      radial-gradient(1100px 620px at 50% -8%, #1c2334 0%, #111520 52%, #0c0e13 100%);
+    user-select: none;
+  }
+  .stage-badge {
+    position: absolute; left: 18px; top: 13px;
+    font-size: 10.5px; letter-spacing: .09em; text-transform: uppercase;
+    color: rgba(255,255,255,.32); pointer-events: none; white-space: nowrap;
+  }
+  .hintbar {
+    position: absolute; left: 18px; right: 18px; bottom: 13px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px;
+    font-size: 11.5px; color: rgba(255,255,255,.40);
+  }
+  .hintbar .samples { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 5px; }
+  .hintbar .sample {
+    font: inherit; font-size: 11px; color: rgba(190,205,235,.72);
+    background: rgba(255,255,255,.045); border: 1px solid rgba(255,255,255,.08);
+    border-radius: 999px; padding: 2px 8px; cursor: pointer;
+  }
+  .hintbar .sample:hover { background: rgba(110,168,254,.16); color: #dfe8fb; }
+
+  kbd {
+    font-family: inherit; font-size: 10.5px; line-height: 1;
+    color: rgba(220,228,245,.72);
+    background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.12);
+    border-radius: 4px; padding: 3px 5px;
+  }
+
+  /* ---------- Ventana overlay (680 x 400) ---------- */
+  .window {
+    position: absolute; left: 0; top: 0;
+    width: 680px; height: 400px;
+    background: var(--panel);
+    box-shadow: 0 26px 80px rgba(0,0,0,.60), 0 4px 18px rgba(0,0,0,.45);
+    z-index: 2;
+  }
+  .window.hidden { display: none; }
+  .panel-border {
+    position: absolute; inset: 12px;
+    border-radius: 16px;
+    border: 1px solid rgba(255,255,255,.094);
+    pointer-events: none;
+  }
+  .content {
+    position: absolute; left: 30px; right: 30px; top: 25px; bottom: 25px;
+  }
+
+  /* ---------- Fila de búsqueda ---------- */
+  .search-row { position: absolute; left: 0; right: 0; top: 0; height: 40px; }
+  .search-icon {
+    position: absolute; left: 0; top: 0; width: 28px; height: 40px;
+    pointer-events: none;
+  }
+  #search {
+    position: absolute; left: 28px; top: 0; width: calc(100% - 28px - 124px); height: 40px;
+    margin: 0; padding: 0; border: 0; outline: 0; background: transparent;
+    color: var(--text); caret-color: var(--accent);
+    font-family: var(--font); font-size: 21px; font-weight: 400;
+    letter-spacing: .1px;
+  }
+  #search::placeholder { color: var(--dim); opacity: 1; }
+
+  /* Toggle Buscar / Carpetas dentro de la fila de búsqueda */
+  .mode-switch {
+    position: absolute; right: 0; top: 8px; height: 24px;
+    display: flex; align-items: center; gap: 2px; padding: 2px;
+    background: rgba(255,255,255,.035);
+    border: 1px solid rgba(255,255,255,.07);
+    border-radius: 7px;
+  }
+  .mode-switch button {
+    height: 18px; padding: 0 8px; border: 0; border-radius: 5px;
+    background: none; font-family: inherit; font-size: 11.5px; line-height: 18px;
+    color: var(--dim); cursor: pointer; white-space: nowrap;
+  }
+  .mode-switch button:hover:not(.active) { color: var(--text); }
+  .mode-switch button.active { background: rgba(110,168,254,.16); color: var(--accent); }
+  .mode-switch button:focus-visible { outline: 2px solid rgba(110,168,254,.55); outline-offset: 1px; }
+
+  .separator {
+    position: absolute; left: 0; right: 0; top: 46px; height: 1px;
+    background: var(--sep);
+  }
+
+  /* ---------- Breadcrumb (modo Carpetas) ---------- */
+  .breadcrumb {
+    position: absolute; left: 0; right: 0; top: 52px; height: 20px; line-height: 20px;
+    font-size: 12px; color: var(--dim);
+    white-space: nowrap; overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  .breadcrumb::-webkit-scrollbar { display: none; }
+  .breadcrumb.hidden { display: none; }
+  .crumb {
+    background: none; border: 0; padding: 0; margin: 0;
+    font-family: inherit; font-size: 12px; line-height: 20px; color: var(--dim); cursor: pointer;
+  }
+  .crumb:hover { color: var(--text); }
+  .crumb.current { color: var(--text); cursor: default; }
+  .crumb-sep { margin: 0 6px; color: rgba(140,146,158,.55); }
+
+  /* ---------- Lista de resultados ---------- */
+  .list {
+    position: absolute; left: 0; right: 0; top: 52px; bottom: 22px;
+    overflow-y: auto; overflow-x: hidden;
+    padding-right: 6px;
+    scrollbar-width: thin; scrollbar-color: #3a4050 transparent;
+  }
+  #content.folder-mode:not(.filters-open) .breadcrumb { display: block; }
+  #content.folder-mode:not(.filters-open) .list { top: 76px; }
+  .list.hidden { display: none; }
+  .list::-webkit-scrollbar { width: 6px; }
+  .list::-webkit-scrollbar-track { background: transparent; }
+  .list::-webkit-scrollbar-thumb { background: #3a4050; border-radius: 3px; }
+  .list::-webkit-scrollbar-thumb:hover { background: #4a5266; }
+
+  /* Con vista previa visible: lista a la izquierda (más angosta) + panel derecho */
+  #content.with-preview .list,
+  #content.with-preview .breadcrumb { right: 252px; }
+  #content.with-preview .list { padding-right: 10px; }
+
+  .empty {
+    padding-top: 36px; text-align: center;
+    font-size: 14px; color: var(--dim);
+  }
+  .section-label {
+    font-size: 11px; color: var(--dim); padding: 1px 2px 6px 2px;
+    letter-spacing: .02em;
+  }
+
+  /* Resultado calculadora */
+  .calc-card {
+    margin: 0 0 8px 0; padding: 9px 12px; border-radius: 10px;
+    background: rgba(110,168,254,.10);
+    border: 1px solid rgba(110,168,254,.22);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    cursor: pointer;
+  }
+  .calc-card:hover { background: rgba(110,168,254,.15); }
+  .calc-expr { font-size: 11.5px; color: var(--dim); margin-bottom: 1px; }
+  .calc-value { font-size: 23px; line-height: 27px; color: var(--text); font-weight: 500; }
+  .calc-hint { font-size: 10.5px; color: var(--dim); }
+
+  .row {
+    position: relative; height: 46px; margin-bottom: 2px;
+    border-radius: 8px; overflow: hidden; cursor: default;
+  }
+  .row:last-child { margin-bottom: 0; }
+  .row.selected { background: var(--selected); }
+  .row:not(.selected):hover { background: var(--hover); }
+  .row .icon { position: absolute; left: 13px; top: 15px; width: 18px; height: 16px; }
+  .row .name {
+    position: absolute; left: 42px; right: 8px; top: 5px;
+    font-size: 15.5px; line-height: 19px; color: var(--text);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .row .name .m { color: var(--match); }
+  .row .path {
+    position: absolute; left: 42px; right: 8px; top: 24px;
+    font-size: 11.5px; line-height: 14px; color: var(--dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .row .path .meta { color: rgba(140,146,158,.68); }
+
+  /* ---------- Vista previa (Quick Look liviano) ---------- */
+  #preview {
+    position: absolute; right: 0; top: 52px; bottom: 22px; width: 240px;
+    padding-left: 14px; border-left: 1px solid var(--sep);
+    display: flex; flex-direction: column; gap: 8px; overflow: hidden;
+  }
+  #preview.hidden { display: none; }
+  .pv-head { flex: 0 0 auto; }
+  .pv-name {
+    font-size: 13.5px; line-height: 17px; color: var(--text); word-break: break-word;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .pv-type {
+    margin-top: 3px; font-size: 10px; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--dim);
+  }
+  .pv-body { flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+  .pv-code {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #12141a; border: 1px solid rgba(255,255,255,.06); border-radius: 6px;
+    padding: 8px 9px; font-family: var(--mono); font-size: 10px; line-height: 14px;
+    color: #cfd6e6; white-space: pre;
+  }
+  .pv-img { display: flex; flex-direction: column; gap: 6px; }
+  .pv-img svg { width: 100%; height: auto; border-radius: 6px; display: block; background: #10131a; }
+  .pv-caption { font-size: 10.5px; color: var(--dim); }
+  .pv-doc {
+    height: 100%; border: 1px dashed rgba(255,255,255,.14); border-radius: 8px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+    padding: 12px; text-align: center; color: var(--dim); font-size: 11px; line-height: 15px;
+    background: rgba(255,255,255,.02);
+  }
+  .pv-doc-badge {
+    font-size: 12px; font-weight: 600; letter-spacing: .06em; color: var(--accent);
+    background: rgba(110,168,254,.14); border: 1px solid rgba(110,168,254,.25);
+    border-radius: 6px; padding: 5px 9px;
+  }
+  .pv-kids { display: flex; flex-direction: column; gap: 4px; overflow: hidden; font-size: 11.5px; }
+  .pv-kid { display: flex; align-items: center; gap: 6px; color: #cfd6e6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pv-kid .dot { width: 7px; height: 7px; border-radius: 2px; background: var(--icon-file); flex: 0 0 7px; }
+  .pv-kid.dir .dot { background: var(--accent); }
+  .pv-more { font-size: 10.5px; color: var(--dim); margin-top: 2px; }
+  .pv-meta {
+    flex: 0 0 auto; border-top: 1px solid rgba(255,255,255,.06); padding-top: 6px;
+    display: flex; flex-direction: column; gap: 3px; font-size: 10.5px;
+  }
+  .pv-mrow { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+  .pv-k { flex: 0 0 62px; color: rgba(140,146,158,.65); }
+  .pv-v { flex: 1 1 auto; min-width: 0; color: #c7cddb; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pv-note { font-size: 9.5px; color: rgba(140,146,158,.55); margin-top: 2px; }
+
+  /* ---------- Panel de filtros ---------- */
+  .filters {
+    position: absolute; left: 0; right: 0; top: 52px; bottom: 22px;
+    overflow: hidden;
+  }
+  .filters.hidden { display: none; }
+  .panel-title { font-size: 15.5px; line-height: 19px; color: var(--text); margin: 2px 0 10px; }
+  .cat { margin-bottom: 8px; }
+  .check { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+  .check input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .check .box {
+    width: 14px; height: 14px; flex: 0 0 14px; border-radius: 2.5px;
+    background: #22252d; border: 1px solid #5a6070;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .check input:checked + .box { background: var(--accent); border-color: var(--accent); }
+  .check input:checked + .box::after {
+    content: ""; width: 8px; height: 4px;
+    border-left: 1.9px solid #10131a; border-bottom: 1.9px solid #10131a;
+    transform: rotate(-45deg) translate(0.5px, -1px);
+  }
+  .check input:focus-visible + .box { outline: 2px solid rgba(110,168,254,.55); outline-offset: 2px; }
+  .cat-label { font-size: 13px; line-height: 16px; color: var(--text); }
+  .cat-desc { margin-top: 2px; font-size: 10.5px; line-height: 13px; color: var(--dim); padding-bottom: 3px; }
+  .filters-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+  .btn {
+    font-family: inherit; font-size: 12.5px; color: var(--text);
+    background: #2c303b; border: 1px solid rgba(255,255,255,.07);
+    border-radius: 4px; padding: 5px 10px; cursor: pointer; line-height: 1;
+  }
+  .btn:hover:not(:disabled) { background: #373d4c; }
+  .btn:active:not(:disabled) { background: #242832; }
+  .btn:disabled { opacity: .40; cursor: default; }
+  .btn:focus-visible { outline: 2px solid rgba(110,168,254,.55); outline-offset: 1px; }
+  .accent-text { font-size: 12px; color: var(--accent); }
+  .hidden { display: none !important; }
+
+  /* ---------- Panel de ajustes ---------- */
+  #settings {
+    position: absolute; left: 0; right: 0; top: 52px; bottom: 22px; overflow: hidden;
+  }
+  .set-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin-bottom: 9px; font-size: 13px; color: var(--text);
+  }
+  .set-hint { font-size: 10.5px; color: var(--dim); margin-top: -6px; margin-bottom: 10px; }
+  .set-select {
+    font-family: inherit; font-size: 12.5px; color: var(--text);
+    background: #22252d; border: 1px solid #5a6070; border-radius: 5px; padding: 4px 24px 4px 8px;
+    outline: none; cursor: pointer;
+  }
+  .set-select:focus-visible { border-color: var(--accent); }
+  .roots-box {
+    border: 1px solid rgba(255,255,255,.07); border-radius: 6px; padding: 7px 9px;
+    display: flex; flex-direction: column; gap: 5px; margin-bottom: 9px;
+  }
+  .root-row { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #c7cddb; }
+  .root-row .path { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .root-tag {
+    font-size: 9.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--dim);
+    border: 1px solid rgba(255,255,255,.09); border-radius: 4px; padding: 1px 4px;
+  }
+  .set-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+
+  /* ---------- Footer ---------- */
+  .footer {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 22px;
+    display: flex; align-items: center;
+  }
+  #filters-toggle {
+    width: 54px; flex: 0 0 54px; text-align: left;
+    background: none; border: 0; padding: 0; margin: 0;
+    font-family: inherit; font-size: 11.5px; color: var(--dim); cursor: pointer;
+    line-height: 22px;
+  }
+  #filters-toggle:hover { color: var(--text); }
+  #filters-toggle.active { color: var(--accent); }
+  .foot-icon {
+    width: 22px; flex: 0 0 22px; height: 22px; padding: 0; margin: 0 0 0 2px;
+    background: none; border: 0; font-family: inherit; font-size: 13px; line-height: 22px;
+    color: var(--dim); cursor: pointer; text-align: center;
+  }
+  .foot-icon:hover { color: var(--text); }
+  .foot-icon.active { color: var(--accent); }
+  .footer-text {
+    margin-left: 6px; flex: 1 1 auto; min-width: 0;
+    font-size: 11px; color: var(--dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .status {
+    margin-left: 8px; flex: 0 0 auto; max-width: 42%;
+    font-size: 11px; color: var(--dim);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .status.accent { color: var(--accent); }
+
+  /* ---------- Zonas de arrastre (emulan el drag real de la ventana) ---------- */
+  .dz { position: absolute; z-index: 5; cursor: grab; touch-action: none; }
+  .dz:active, .dz.dragging { cursor: grabbing; }
+  .dz-top    { left: 0; top: 0; width: 100%; height: 25px; }
+  .dz-icon   { left: 30px; top: 25px; width: 28px; height: 40px; }
+  .dz-left   { left: 0; top: 0; width: 30px; height: 100%; }
+  .dz-right  { right: 0; top: 0; width: 30px; height: 100%; }
+  .dz-bottom { left: 0; bottom: 0; width: 100%; height: 25px; }
+
+  /* ---------- Aviso cuando la ventana está oculta ---------- */
+  .hidden-hint {
+    position: absolute; left: 50%; top: 74px; transform: translateX(-50%);
+    z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 8px;
+    padding: 18px 26px; border-radius: 14px;
+    background: rgba(24,26,32,.92); border: 1px solid rgba(255,255,255,.09);
+    box-shadow: 0 18px 50px rgba(0,0,0,.45); text-align: center;
+  }
+  .hh-title { font-size: 14px; color: var(--text); }
+  .hh-sub { font-size: 11.5px; color: var(--dim); max-width: 460px; overflow-wrap: anywhere; }
+  .hh-actions { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+  #show-btn {
+    font-family: inherit; font-size: 12.5px; color: #10131a; font-weight: 600;
+    background: var(--accent); border: 0; border-radius: 6px; padding: 6px 12px; cursor: pointer;
+  }
+  #show-btn:hover { background: #83b6ff; }
+</style>
+</head>
+<body>
+<div id="stage" class="stage">
+  <div class="stage-badge">Spotlite · mock HTML interactivo · ventana 680×400 · fixture de ejemplo (no lee tu disco)</div>
+
+  <div id="window" class="window" role="dialog" aria-label="Spotlite">
+    <div class="panel-border"></div>
+    <div id="content" class="content">
+      <div class="search-row">
+        <svg class="search-icon" viewBox="0 0 28 40" aria-hidden="true">
+          <circle cx="12" cy="18.5" r="6" fill="none" stroke="#8c929e" stroke-width="1.6"/>
+          <line x1="16.6" y1="23.1" x2="21" y2="27.5" stroke="#8c929e" stroke-width="1.6" stroke-linecap="round"/>
+        </svg>
+        <input id="search" type="text" spellcheck="false" autocomplete="off" autocapitalize="off"
+               placeholder="Buscar archivos y carpetas…" aria-label="Buscar archivos y carpetas">
+        <div class="mode-switch" role="tablist" aria-label="Modo de búsqueda">
+          <button id="mode-search" type="button" class="active" role="tab" aria-selected="true"
+                  title="Buscar en todo el índice (Tab)">Buscar</button>
+          <button id="mode-folder" type="button" role="tab" aria-selected="false"
+                  title="Navegar carpetas o escribir una ruta (Tab)">Carpetas</button>
+        </div>
+      </div>
+      <div class="separator"></div>
+      <div id="breadcrumb" class="breadcrumb hidden" aria-label="Carpeta actual"></div>
+      <div id="list" class="list" role="listbox"></div>
+      <aside id="preview" class="hidden" aria-label="Vista previa"></aside>
+      <div id="filters" class="filters hidden">
+        <div class="panel-title">Exclusiones — qué no indexar</div>
+        <div class="cat">
+          <label class="check"><input type="checkbox" data-cat="build" checked><span class="box"></span><span class="cat-label">Artefactos de build</span></label>
+          <div class="cat-desc">dist, build, out, target, .next, __pycache__, coverage, cmake-build-*</div>
+        </div>
+        <div class="cat">
+          <label class="check"><input type="checkbox" data-cat="deps" checked><span class="box"></span><span class="cat-label">Árboles de dependencias</span></label>
+          <div class="cat-desc">node_modules, .venv, venv, vendor, .gradle, Pods, bower_components</div>
+        </div>
+        <div class="cat">
+          <label class="check"><input type="checkbox" data-cat="temp" checked><span class="box"></span><span class="cat-label">Temporales y cachés</span></label>
+          <div class="cat-desc">tmp, temp, .cache y archivos .tmp .temp .log .bak .old .orig .part .crdownload .swp</div>
+        </div>
+        <div class="cat">
+          <label class="check"><input type="checkbox" data-cat="bins" checked><span class="box"></span><span class="cat-label">Binarios de librerías</span></label>
+          <div class="cat-desc">archivos .dll .lib .pdb .rlib .rmeta .o .obj .a .so .dylib .pyc .class .wasm</div>
+        </div>
+        <div class="filters-actions">
+          <button id="reindex-btn" class="btn">Reindexar ahora</button>
+          <span id="reindexing-label" class="accent-text hidden">Reindexando…</span>
+          <button id="close-filters" class="btn">Cerrar</button>
+        </div>
+      </div>
+      <div id="settings" class="hidden">
+        <div class="panel-title">Ajustes</div>
+        <div class="set-row">
+          <span>Atajo global</span>
+          <select id="set-hotkey" class="set-select" aria-label="Atajo global">
+            <option value="Alt+Space">Alt+Space</option>
+            <option value="Ctrl+Space">Ctrl+Space</option>
+            <option value="Ctrl+Alt+Space">Ctrl+Alt+Space</option>
+          </select>
+        </div>
+        <div class="set-row">
+          <label class="check"><input id="set-autostart" type="checkbox" checked><span class="box"></span><span class="cat-label">Iniciar con Windows</span></label>
+        </div>
+        <div class="set-row">
+          <label class="check"><input id="set-watcher" type="checkbox" checked><span class="box"></span><span class="cat-label">Actualizar índice en vivo (watcher)</span></label>
+        </div>
+        <div class="set-row">
+          <label class="check"><input id="set-preview" type="checkbox" checked><span class="box"></span><span class="cat-label">Mostrar vista previa al seleccionar</span></label>
+        </div>
+        <div class="set-row" style="margin-bottom:5px"><span style="font-size:12px;color:var(--dim)">Carpetas indexadas</span></div>
+        <div class="roots-box">
+          <div class="root-row"><span class="path">C:\Users\User\Documents</span><span class="root-tag">índice</span></div>
+          <div class="root-row"><span class="path">C:\Users\User\Pictures</span><span class="root-tag">agregada (mock)</span></div>
+        </div>
+        <div class="set-actions">
+          <button id="settings-close" class="btn">Cerrar</button>
+          <span class="accent-text" style="font-size:10.5px;opacity:.8">Los cambios se aplican al instante en el mock</span>
+        </div>
+      </div>
+      <div class="footer">
+        <button id="filters-toggle" type="button">Filtros</button>
+        <button id="preview-toggle" type="button" class="foot-icon active" title="Vista previa (mostrar/ocultar)">◫</button>
+        <button id="settings-toggle" type="button" class="foot-icon" title="Ajustes">⚙</button>
+        <span id="footer-text" class="footer-text"></span>
+        <span id="status" class="status" title="Atajo global"></span>
+      </div>
+    </div>
+    <div class="dz dz-top" data-zone title="Arrastrar ventana"></div>
+    <div class="dz dz-icon" data-zone title="Arrastrar ventana"></div>
+    <div class="dz dz-left" data-zone title="Arrastrar ventana"></div>
+    <div class="dz dz-right" data-zone title="Arrastrar ventana"></div>
+    <div class="dz dz-bottom" data-zone title="Arrastrar ventana"></div>
+  </div>
+
+  <div id="hidden-hint" class="hidden-hint hidden">
+    <div class="hh-title">Spotlite está oculta</div>
+    <div id="hh-sub" class="hh-sub"></div>
+    <div class="hh-actions">
+      <button id="show-btn" type="button">Mostrar</button>
+      <kbd>Alt+Space</kbd>
+    </div>
+  </div>
+
+  <div class="hintbar">
+    <span><kbd>Alt+Space</kbd> mostrar / ocultar</span>
+    <span><kbd>Tab</kbd> Buscar ⇄ Carpetas</span>
+    <span>Arrastrá desde la banda superior, la lupa o los márgenes</span>
+    <span class="samples">Probar:
+      <button class="sample" data-q="pagos luis">pagos luis</button>
+      <button class="sample" data-q="ext:pdf itti">ext:pdf itti</button>
+      <button class="sample" data-q="kind:imagen">kind:imagen</button>
+      <button class="sample" data-q="size:&gt;1mb">size:&gt;1mb</button>
+      <button class="sample" data-q="2+2*2">2+2*2</button>
+      <button class="sample" data-q="score">score</button>
+    </span>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  // ---------------------------------------------------------------------------
+  // Datos de ejemplo (fixture): nombres/rutas reales de esta máquina + apps.
+  // ---------------------------------------------------------------------------
+  const entries = [
+    // Carpetas de Documents
+    { name: "Pagos ITTI", isDir: true, path: String.raw`C:\Users\User\Documents\Pagos ITTI` },
+    { name: "Demanda Itti", isDir: true, path: String.raw`C:\Users\User\Documents\Demanda Itti` },
+    { name: "Pagos ACID", isDir: true, path: String.raw`C:\Users\User\Documents\Pagos ACID` },
+    { name: "Repositorios", isDir: true, path: String.raw`C:\Users\User\Documents\Repositorios` },
+    { name: "Impuestos", isDir: true, path: String.raw`C:\Users\User\Documents\Impuestos` },
+    { name: "Fotos", isDir: true, path: String.raw`C:\Users\User\Documents\Fotos` },
+
+    // Pagos ITTI
+    { name: "Luis Izquierdo Modelo de Factura ITTI.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ITTI\Luis Izquierdo Modelo de Factura ITTI.pdf` },
+    { name: "Luis Izquierdo - mayo 2025.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ITTI\Luis Izquierdo - mayo 2025.pdf` },
+    { name: "Luis Izquierdo - junio 2026.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ITTI\Luis Izquierdo - junio 2026.pdf` },
+    { name: "aguinaldo2025.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ITTI\aguinaldo2025.pdf` },
+    { name: "generar_recibo.py", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ITTI\generar_recibo.py` },
+    { name: "Generar recibo.bat", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ITTI\Generar recibo.bat` },
+    { name: "Recibo de pago mayo 2026.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ITTI\Recibo de pago mayo 2026.pdf` },
+    { name: "Recibos de pago 2025", isDir: true, path: String.raw`C:\Users\User\Documents\Pagos ITTI\Recibos de pago 2025` },
+
+    // Demanda Itti
+    { name: "carta poder demanda ITTI.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Demanda Itti\carta poder demanda ITTI.pdf` },
+    { name: "demanda laboral.docx", isDir: false, path: String.raw`C:\Users\User\Documents\Demanda Itti\demanda laboral.docx` },
+
+    // Pagos ACID
+    { name: "luis_izquierdo_enero_2023.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ACID\luis_izquierdo_enero_2023.pdf` },
+    { name: "luis_izquierdo_febrero_2023.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ACID\luis_izquierdo_febrero_2023.pdf` },
+    { name: "recibo_acid_marzo_2023.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Pagos ACID\recibo_acid_marzo_2023.pdf` },
+
+    // Impuestos / Fotos
+    { name: "declaracion_renta_2025.pdf", isDir: false, path: String.raw`C:\Users\User\Documents\Impuestos\declaracion_renta_2025.pdf` },
+    { name: "foto_familia.jpg", isDir: false, path: String.raw`C:\Users\User\Documents\Fotos\foto_familia.jpg` },
+
+    // Código del repo spotlite
+    { name: "score.rs", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\crates\spotlite-core\src\score.rs` },
+    { name: "query.rs", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\crates\spotlite-core\src\query.rs` },
+    { name: "lib.rs", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\crates\spotlite-core\src\lib.rs` },
+    { name: "lib.rs", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\crates\spotlite-index\src\lib.rs` },
+    { name: "app.rs", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\crates\spotlite-app\src\app.rs` },
+    { name: "filters.rs", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\crates\spotlite-app\src\filters.rs` },
+    { name: "highlight.rs", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\crates\spotlite-app\src\highlight.rs` },
+    { name: "README.md", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\README.md` },
+    { name: "PLAN.md", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\PLAN.md` },
+    { name: "Cargo.toml", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\Cargo.toml` },
+    { name: "spotlite.html", isDir: false, path: String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\ui-preview\spotlite.html` },
+
+    // Apps (AppsFolder)
+    { name: "Calculadora", isDir: false, path: String.raw`shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App` },
+    { name: "Spotify", isDir: false, path: String.raw`shell:AppsFolder\SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify` },
+    { name: "Excel", isDir: false, path: String.raw`shell:AppsFolder\Microsoft.Office.Desktop.Excel_8wekyb3d8bbwe!Excel` },
+    { name: "Bloc de notas", isDir: false, path: String.raw`shell:AppsFolder\Microsoft.WindowsNotepad_8wekyb3d8bbwe!App` },
+  ];
+
+  // ---------------------------------------------------------------------------
+  // Utilidades de path
+  // ---------------------------------------------------------------------------
+  const DOCS_ROOT_DISPLAY = String.raw`C:\Users\User\Documents`;
+  const DOCS_ROOT = DOCS_ROOT_DISPLAY.toLowerCase();
+
+  function parentDir(path) {
+    let i = Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/"));
+    if (i < 0) return "";
+    const dir = path.slice(0, i);
+    if (dir === "" || dir.endsWith(":")) return path.slice(0, i + 1);
+    return dir;
+  }
+
+  function relParent(path) {
+    const parent = parentDir(path).toLowerCase();
+    if (parent === DOCS_ROOT) return "";
+    if (parent.startsWith(DOCS_ROOT + "\\")) return parent.slice(DOCS_ROOT.length + 1);
+    return null; // fuera de la raíz indexada: sin tiers de path
+  }
+
+  // Árbol de directorios armado a partir del fixture (para el modo Carpetas).
+  const dirNodes = new Map();
+
+  function ensureDir(path) {
+    const key = path.toLowerCase();
+    const existing = dirNodes.get(key);
+    if (existing) return existing;
+    let parentKey = null;
+    let name = path;
+    const idx = path.lastIndexOf("\\");
+    if (idx > 0) {
+      const parentPath = path.slice(0, idx);
+      if (parentPath && parentPath !== path) {
+        ensureDir(parentPath);
+        parentKey = parentPath.toLowerCase();
+        name = path.slice(idx + 1);
+      }
+    }
+    const node = { path, name, key, dirs: new Set(), files: [] };
+    dirNodes.set(key, node);
+    if (parentKey) {
+      const parent = dirNodes.get(parentKey);
+      if (parent) parent.dirs.add(key);
+    }
+    return node;
+  }
+
+  for (const e of entries) {
+    if (e.isDir) {
+      ensureDir(e.path);
+    } else {
+      const node = ensureDir(parentDir(e.path));
+      node.files.push(e);
+    }
+  }
+
+  function sortedDirNodes(node) {
+    return [...node.dirs]
+      .map(k => dirNodes.get(k))
+      .filter(Boolean)
+      .sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase(), "es"));
+  }
+
+  function sortedFiles(node) {
+    return [...node.files].sort((a, b) =>
+      a.name.toLowerCase().localeCompare(b.name.toLowerCase(), "es"));
+  }
+
+  function normalizeTypedPath(text) {
+    let t = text.trim();
+    if (t.length >= 2 && ((t.startsWith('"') && t.endsWith('"')) ||
+        (t.startsWith("'") && t.endsWith("'")))) {
+      t = t.slice(1, -1);
+    }
+    return t.replace(/\//g, "\\");
+  }
+
+  function looksLikePath(text) {
+    const t = normalizeTypedPath(text);
+    return t.includes("\\") || /^[a-zA-Z]:/.test(t) || t.toLowerCase() === "shell:appsfolder";
+  }
+
+  // ---------------------------------------------------------------------------
+  // Metadatos simulados por entrada (tipo, tamaño, fecha, hijos)
+  // ---------------------------------------------------------------------------
+  function hashStr(s) {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return h >>> 0;
+  }
+
+  const KIND_EXTS = {
+    pdf: ["pdf"],
+    imagen: ["jpg", "jpeg", "png", "gif", "bmp", "webp", "svg"],
+    texto: ["txt", "md", "rs", "py", "toml", "json", "html", "css", "js", "ts", "bat", "sh", "yaml", "yml"],
+    documento: ["doc", "docx", "odt", "rtf", "xls", "xlsx", "ppt", "pptx"],
+    video: ["mp4", "mkv", "avi", "mov", "webm"],
+    audio: ["mp3", "wav", "flac", "ogg", "m4a"],
+  };
+  const KIND_ALIASES = {
+    dir: "carpeta", folder: "carpeta", doc: "documento", text: "texto",
+    image: "imagen", photo: "imagen", foto: "imagen", app: "app",
+    application: "app", aplicacion: "app", video: "video", audio: "audio",
+  };
+
+  function extOf(name) {
+    const i = name.lastIndexOf(".");
+    return i > 0 ? name.slice(i + 1).toLowerCase() : "";
+  }
+
+  function kindOf(entry) {
+    if (entry.isDir) return "carpeta";
+    if (entry.path.toLowerCase().startsWith("shell:appsfolder")) return "app";
+    const ext = extOf(entry.name);
+    for (const [kind, exts] of Object.entries(KIND_EXTS)) {
+      if (exts.includes(ext)) return kind;
+    }
+    return "otros";
+  }
+
+  function normalizedKind(raw) {
+    const k = raw.toLowerCase();
+    return KIND_ALIASES[k] || k;
+  }
+
+  const metaCache = new Map();
+  function metaOf(entry) {
+    const cacheKey = entry.path + (entry.isDir ? "|d" : "|f");
+    const cached = metaCache.get(cacheKey);
+    if (cached) return cached;
+    const kind = kindOf(entry);
+    const ext = extOf(entry.name);
+    let sizeBytes = null;
+    if (!entry.isDir && kind !== "app") {
+      const h = hashStr(entry.path);
+      if (ext === "pdf") sizeBytes = 140_000 + (h % 2_700_000);
+      else if (kind === "imagen") sizeBytes = 1_100_000 + (h % 3_400_000);
+      else if (kind === "documento") sizeBytes = 28_000 + (h % 380_000);
+      else if (kind === "texto") sizeBytes = 900 + (h % 82_000);
+      else sizeBytes = 4_000 + (h % 420_000);
+    }
+    const h2 = hashStr(entry.path + "#fecha");
+    const year = 2023 + (h2 % 4);
+    const month = 1 + ((h2 >>> 3) % 12);
+    const day = 1 + ((h2 >>> 7) % 28);
+    const dateISO = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    let elements = null;
+    if (entry.isDir) {
+      const node = dirNodes.get(entry.path.toLowerCase());
+      elements = node ? node.dirs.size + node.files.length : 0;
+    }
+    const typeLabel = kind === "carpeta" ? "Carpeta" : kind === "app" ? "Aplicación"
+      : ext ? ext.toUpperCase() : "Archivo";
+    const meta = {
+      kind,
+      ext,
+      typeLabel,
+      sizeBytes,
+      dateISO,
+      dateLabel: formatDateLabel(dateISO),
+      elements,
+    };
+    metaCache.set(cacheKey, meta);
+    return meta;
+  }
+
+  function formatDateLabel(iso) {
+    const months = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
+    const [y, m, d] = iso.split("-");
+    return `${parseInt(d, 10)} ${months[parseInt(m, 10) - 1]} ${y}`;
+  }
+
+  function formatSize(bytes) {
+    if (bytes == null) return null;
+    if (bytes >= 1_073_741_824) return (bytes / 1_073_741_824).toFixed(1).replace(/\.0$/, "") + " GB";
+    if (bytes >= 1_048_576) return (bytes / 1_048_576).toFixed(1).replace(/\.0$/, "") + " MB";
+    if (bytes >= 1024) return Math.round(bytes / 1024) + " KB";
+    return bytes + " B";
+  }
+
+  // ---------------------------------------------------------------------------
+  // Query: parser, filtros nuevos (kind/size/fecha), ranking, fuzzy, resaltado
+  // ---------------------------------------------------------------------------
+  function parseSizeUnit(text) {
+    const m = /^([\d.]+)\s*(b|kb|mb|gb)?$/.exec(text.trim().toLowerCase());
+    if (!m) return null;
+    const mult = { b: 1, kb: 1024, mb: 1_048_576, gb: 1_073_741_824 }[m[2] || "b"];
+    const value = parseFloat(m[1]);
+    return Number.isFinite(value) ? value * mult : null;
+  }
+
+  function parseSizeCond(rest) {
+    const text = rest.trim().toLowerCase();
+    const range = text.split("..");
+    if (range.length === 2) {
+      const a = parseSizeUnit(range[0]);
+      const b = parseSizeUnit(range[1]);
+      if (a === null || b === null) return null;
+      return { min: Math.min(a, b), max: Math.max(a, b), op: null, val: 0 };
+    }
+    const m = /^(>=|<=|>|<|=)?\s*(.*)$/.exec(text);
+    const op = m[1] || "=";
+    const val = parseSizeUnit(m[2]);
+    if (val === null) return null;
+    return { min: null, max: null, op, val };
+  }
+
+  function sizeMatches(size, cond) {
+    if (size == null) return false;
+    if (cond.min != null) return size >= cond.min && size <= cond.max;
+    switch (cond.op) {
+      case ">": return size > cond.val;
+      case ">=": return size >= cond.val;
+      case "<": return size < cond.val;
+      case "<=": return size <= cond.val;
+      default: return size === cond.val;
+    }
+  }
+
+  function parseDateCond(rest) {
+    const m = /^(>=|<=|>|<|=)?\s*(\d{4})(?:-(\d{2}))?(?:-(\d{2}))?$/.exec(rest.trim().toLowerCase());
+    if (!m) return null;
+    const year = m[2];
+    const month = m[3];
+    const day = m[4];
+    let lo;
+    let hi;
+    if (day) lo = hi = parseInt(year + month + day, 10);
+    else if (month) {
+      lo = parseInt(year + month + "01", 10);
+      hi = parseInt(year + month + "31", 10);
+    } else {
+      lo = parseInt(year + "0101", 10);
+      hi = parseInt(year + "1231", 10);
+    }
+    return { op: m[1] || "=", lo, hi };
+  }
+
+  function dateMatches(entry, cond) {
+    const key = parseInt(metaOf(entry).dateISO.replace(/-/g, ""), 10);
+    switch (cond.op) {
+      case ">": return key > cond.hi;
+      case ">=": return key >= cond.lo;
+      case "<": return key < cond.lo;
+      case "<=": return key <= cond.hi;
+      default: return key >= cond.lo && key <= cond.hi;
+    }
+  }
+
+  function parseQuery(raw) {
+    const q = {
+      terms: [], literals: [], prefixes: [], excludes: [], exts: [],
+      kinds: [], sizes: [], dates: [], dirOnly: false,
+    };
+    for (const token of raw.trim().split(/\s+/)) {
+      if (!token) continue;
+      const lower = token.toLowerCase();
+      if (lower === "dir:") { q.dirOnly = true; continue; }
+      if (lower.startsWith("ext:")) {
+        for (const e of lower.slice(4).split(/[;,]/)) {
+          const clean = e.trim().replace(/^\.+/, "");
+          if (clean) q.exts.push(clean);
+        }
+        continue;
+      }
+      if (lower.startsWith("kind:")) {
+        const k = normalizedKind(lower.slice(5));
+        if (k) q.kinds.push(k);
+        continue;
+      }
+      if (lower.startsWith("size:")) {
+        const cond = parseSizeCond(lower.slice(5));
+        if (cond) q.sizes.push(cond);
+        else q.terms.push(lower);
+        continue;
+      }
+      if (lower.startsWith("fecha:")) {
+        const cond = parseDateCond(lower.slice(6));
+        if (cond) q.dates.push(cond);
+        else q.terms.push(lower);
+        continue;
+      }
+      if (lower.startsWith("'")) {
+        const rest = lower.slice(1);
+        if (rest) q.literals.push(rest);
+        continue;
+      }
+      if (lower.startsWith("^")) {
+        const rest = lower.slice(1);
+        if (rest) q.prefixes.push(rest);
+        continue;
+      }
+      if (lower.startsWith("!")) {
+        const rest = lower.slice(1);
+        if (rest) q.excludes.push(rest);
+        continue;
+      }
+      q.terms.push(lower);
+    }
+    q.empty = q.terms.length === 0 && q.literals.length === 0 && q.prefixes.length === 0 &&
+              q.excludes.length === 0 && q.exts.length === 0 && q.kinds.length === 0 &&
+              q.sizes.length === 0 && q.dates.length === 0 && !q.dirOnly;
+    return q;
+  }
+
+  function passesMetaFilters(entry, q) {
+    if (q.kinds.length && !q.kinds.every(k => kindOf(entry) === k)) return false;
+    if (q.sizes.length) {
+      const meta = metaOf(entry);
+      if (!q.sizes.every(c => sizeMatches(meta.sizeBytes, c))) return false;
+    }
+    if (q.dates.length && !q.dates.every(c => dateMatches(entry, c))) return false;
+    return true;
+  }
+
+  function literalTier(term, name) {
+    if (name === term) return 5;
+    if (name.startsWith(term)) return 4;
+    if (name.includes(term)) return 3;
+    return null;
+  }
+
+  function pathTier(term, rel) {
+    if (!rel) return null;
+    for (const part of rel.split("\\")) {
+      if (part.startsWith(term)) return 2; // prefijo de carpeta
+    }
+    return rel.includes(term) ? 1 : null;
+  }
+
+  function fuzzy(term, name) {
+    let ni = 0;
+    let prev = -2;
+    let score = 0;
+    for (const ch of term) {
+      const idx = name.indexOf(ch, ni);
+      if (idx < 0) return null;
+      let s = 10;
+      if (idx === prev + 1) s += 8;
+      if (idx === 0 || /[\s._\-\/\\]/.test(name[idx - 1])) s += 6;
+      s -= Math.min(idx, 30) * 0.2;
+      score += s;
+      ni = idx + 1;
+      prev = idx;
+    }
+    return score;
+  }
+
+  function computeHits(raw) {
+    const q = parseQuery(raw);
+    if (q.empty) return [];
+    const out = [];
+    for (const e of entries) {
+      if (q.dirOnly && !e.isDir) continue;
+      const name = e.name.toLowerCase();
+      if (q.exts.length) {
+        if (e.isDir) continue;
+        const ext = extOf(e.name);
+        if (!q.exts.includes(ext)) continue;
+      }
+      if (!passesMetaFilters(e, q)) continue;
+      if (q.excludes.some(x => name.includes(x))) continue;
+      if (q.literals.some(x => !name.includes(x))) continue;
+      if (q.prefixes.some(x => !name.startsWith(x))) continue;
+
+      let tierSum = 0;
+      let fuzzySum = 0;
+      let ok = true;
+      for (const lit of q.literals) {
+        const t = literalTier(lit, name);
+        if (t === null) { ok = false; break; }
+        tierSum += t;
+      }
+      if (!ok) continue;
+      for (const pre of q.prefixes) {
+        if (name === pre) tierSum += 5;
+        else if (name.startsWith(pre)) tierSum += 4;
+        else { ok = false; break; }
+      }
+      if (!ok) continue;
+
+      const rel = relParent(e.path);
+      for (const term of q.terms) {
+        const lit = literalTier(term, name);
+        if (lit !== null) { tierSum += lit; continue; }
+        const pt = rel === null ? null : pathTier(term, rel);
+        if (pt !== null) { tierSum += pt; continue; }
+        const fz = fuzzy(term, name);
+        if (fz === null) { ok = false; break; }
+        fuzzySum += fz;
+      }
+      if (!ok) continue;
+
+      out.push({ entry: e, tierSum, fuzzySum, tie: Math.min(e.name.length, 1023) });
+    }
+    out.sort((a, b) =>
+      b.tierSum - a.tierSum ||
+      b.fuzzySum - a.fuzzySum ||
+      a.tie - b.tie ||
+      a.entry.path.toLowerCase().localeCompare(b.entry.path.toLowerCase()));
+    return out;
+  }
+
+  // Filtro local del modo Carpetas: mismo parseo de operadores, pero solo nombre.
+  function nameMatchesQuery(entry, q) {
+    const name = entry.name.toLowerCase();
+    if (q.dirOnly && !entry.isDir) return false;
+    if (q.exts.length) {
+      if (entry.isDir) return false;
+      if (!q.exts.includes(extOf(entry.name))) return false;
+    }
+    if (!passesMetaFilters(entry, q)) return false;
+    if (q.excludes.some(x => name.includes(x))) return false;
+    if (q.literals.some(x => !name.includes(x))) return false;
+    if (q.prefixes.some(x => !name.startsWith(x))) return false;
+    for (const term of q.terms) {
+      if (literalTier(term, name) !== null) continue;
+      if (fuzzy(term, name) !== null) continue;
+      return false;
+    }
+    return true;
+  }
+
+  // Resaltado: misma lógica que highlight::match_indices (subsecuencia voraz).
+  function matchIndicesChunks(name, query) {
+    const chars = Array.from(name);
+    const lower = chars.map(c => c.toLowerCase());
+    const marked = new Set();
+    for (const raw of query.split(/\s+/)) {
+      if (!raw || raw.includes(":") || raw.startsWith("!")) continue;
+      const term = raw.replace(/^['^]+/, "");
+      if (!term) continue;
+      let cursor = 0;
+      const positions = [];
+      let allFound = true;
+      for (const tc of term) {
+        const wanted = tc.toLowerCase();
+        let found = false;
+        while (cursor < lower.length) {
+          const current = lower[cursor];
+          cursor += 1;
+          if (current === wanted) { positions.push(cursor - 1); found = true; break; }
+        }
+        if (!found) { allFound = false; break; }
+      }
+      if (allFound) for (const p of positions) marked.add(p);
+    }
+    return { chars, marked };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Calculadora: evaluador aritmético puro (sin eval)
+  // ---------------------------------------------------------------------------
+  function formatCalcNumber(value) {
+    if (!Number.isFinite(value)) return null;
+    let v = value;
+    if (Object.is(v, -0)) v = 0;
+    v = Math.round(v * 1e6) / 1e6;
+    if (Number.isInteger(v)) return String(v);
+    return v.toFixed(6).replace(/0+$/, "").replace(/\.$/, "");
+  }
+
+  function evalArithmetic(input) {
+    const raw = input.trim();
+    if (!raw || raw.length > 80) return null;
+    if (!/^[0-9+\-*/^().\s]+$/.test(raw)) return null;
+    const s = raw.replace(/\*\*/g, "^");
+    let i = 0;
+    let binaryOps = 0;
+    const skip = () => { while (s[i] === " ") i += 1; };
+
+    function parsePrimary() {
+      skip();
+      if (s[i] === "(") {
+        i += 1;
+        const value = parseExpr();
+        skip();
+        if (s[i] !== ")") throw new Error("paren");
+        i += 1;
+        return value;
+      }
+      const m = /^\d+(?:\.\d+)?/.exec(s.slice(i));
+      if (!m) throw new Error("num");
+      i += m[0].length;
+      return parseFloat(m[0]);
+    }
+    function parsePower() {
+      let base = parsePrimary();
+      skip();
+      if (s[i] === "^") {
+        i += 1;
+        const exp = parseUnary();
+        binaryOps += 1;
+        base = Math.pow(base, exp);
+      }
+      return base;
+    }
+    function parseUnary() {
+      skip();
+      if (s[i] === "+") { i += 1; return parseUnary(); }
+      if (s[i] === "-") { i += 1; return -parseUnary(); }
+      return parsePower();
+    }
+    function parseTerm() {
+      let value = parseUnary();
+      for (;;) {
+        skip();
+        const op = s[i];
+        if (op !== "*" && op !== "/") break;
+        i += 1;
+        const rhs = parseUnary();
+        binaryOps += 1;
+        value = op === "*" ? value * rhs : value / rhs;
+      }
+      return value;
+    }
+    function parseExpr() {
+      let value = parseTerm();
+      for (;;) {
+        skip();
+        const op = s[i];
+        if (op !== "+" && op !== "-") break;
+        i += 1;
+        const rhs = parseTerm();
+        binaryOps += 1;
+        value = op === "+" ? value + rhs : value - rhs;
+      }
+      return value;
+    }
+
+    try {
+      const value = parseExpr();
+      skip();
+      if (i !== s.length || binaryOps === 0) return null;
+      const formatted = formatCalcNumber(value);
+      if (formatted === null) return null;
+      return { expr: raw, value, formatted };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Estado de la app
+  // ---------------------------------------------------------------------------
+  const RECENT_PATHS = [
+    String.raw`C:\Users\User\Documents\Pagos ITTI\Luis Izquierdo - mayo 2025.pdf`,
+    String.raw`C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite\crates\spotlite-app\src\app.rs`,
+    String.raw`C:\Users\User\Documents\Demanda Itti\carta poder demanda ITTI.pdf`,
+    String.raw`C:\Users\User\Documents\Pagos ACID\luis_izquierdo_enero_2023.pdf`,
+  ];
+  const RECENT_ENTRIES = RECENT_PATHS
+    .map(p => entries.find(e => e.path === p))
+    .filter(Boolean)
+    .map(e => ({ entry: e, tierSum: 0, fuzzySum: 0, tie: 0 }));
+
+  const state = {
+    visible: true,
+    mode: "search",            // "search" | "folder"
+    query: "",                 // valor actual del input (del modo activo)
+    searchQuery: "",
+    folderQuery: "",
+    folderPath: DOCS_ROOT_DISPLAY,
+    folderNote: null,          // "notfound" | "empty" | "noresults" | null
+    selected: 0,
+    hits: [],                  // modo Buscar: [{entry, tierSum, fuzzySum, tie}]
+    isRecents: false,
+    calc: null,                // { expr, value, formatted } | null
+    folderItems: [],           // modo Carpetas: [{entry, jump}]
+    showFilters: false,
+    showSettings: false,
+    showPreview: true,
+    dirty: false,
+    reindexing: false,
+    status: null,              // { message, timer }
+    enabled: { build: true, deps: true, temp: true, bins: true },
+    settings: { hotkey: "Alt+Space", autostart: true, watcher: true },
+  };
+
+  const stage = document.getElementById("stage");
+  const win = document.getElementById("window");
+  const contentEl = document.getElementById("content");
+  const input = document.getElementById("search");
+  const breadcrumbEl = document.getElementById("breadcrumb");
+  const listEl = document.getElementById("list");
+  const previewEl = document.getElementById("preview");
+  const filtersEl = document.getElementById("filters");
+  const settingsEl = document.getElementById("settings");
+  const filtersToggle = document.getElementById("filters-toggle");
+  const previewToggle = document.getElementById("preview-toggle");
+  const settingsToggle = document.getElementById("settings-toggle");
+  const footerText = document.getElementById("footer-text");
+  const statusEl = document.getElementById("status");
+  const hiddenHint = document.getElementById("hidden-hint");
+  const hhSub = document.getElementById("hh-sub");
+  const showBtn = document.getElementById("show-btn");
+  const reindexBtn = document.getElementById("reindex-btn");
+  const reindexingLabel = document.getElementById("reindexing-label");
+  const closeFiltersBtn = document.getElementById("close-filters");
+  const settingsCloseBtn = document.getElementById("settings-close");
+  const setHotkey = document.getElementById("set-hotkey");
+  const setAutostart = document.getElementById("set-autostart");
+  const setWatcher = document.getElementById("set-watcher");
+  const setPreview = document.getElementById("set-preview");
+  const modeSearchBtn = document.getElementById("mode-search");
+  const modeFolderBtn = document.getElementById("mode-folder");
+  const PLACEHOLDER_SEARCH = "Buscar archivos y carpetas…";
+  const PLACEHOLDER_FOLDER = "Filtrar esta carpeta o escribí una ruta…";
+
+  // ---------------------------------------------------------------------------
+  // Render: helpers
+  // ---------------------------------------------------------------------------
+  function iconMarkup(isDir) {
+    if (isDir) {
+      return `<svg class="icon" viewBox="0 0 18 16" aria-hidden="true">
+        <rect x="0" y="0.5" width="8" height="3.4" rx="1" fill="#6ea8fe"/>
+        <rect x="0" y="2.2" width="18" height="13.8" rx="2" fill="#6ea8fe"/>
+      </svg>`;
+    }
+    return `<svg class="icon" viewBox="0 0 18 16" aria-hidden="true">
+      <rect x="0" y="0" width="18" height="16" rx="2" fill="#788496"/>
+      <rect x="13" y="0" width="5" height="5" rx="1" fill="#181a20"/>
+    </svg>`;
+  }
+
+  function nameMarkup(name, query) {
+    const { chars, marked } = matchIndicesChunks(name, query);
+    if (marked.size === 0) return escapeHtml(name);
+    let html = "";
+    for (let i = 0; i < chars.length; i++) {
+      const safe = escapeHtml(chars[i]);
+      html += marked.has(i) ? `<span class="m">${safe}</span>` : safe;
+    }
+    return html;
+  }
+
+  function escapeHtml(s) {
+    return s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function rowSecondary(entry) {
+    const meta = metaOf(entry);
+    const parent = parentDir(entry.path);
+    let tail = ` · ${meta.typeLabel}`;
+    if (meta.kind === "carpeta") tail += ` · ${meta.elements} elemento${meta.elements === 1 ? "" : "s"}`;
+    else if (meta.sizeBytes != null) tail += ` · ${formatSize(meta.sizeBytes)}`;
+    tail += ` · ${meta.dateLabel}`;
+    return { text: `${parent}${tail}`, parent };
+  }
+
+  function makeRow(entry, raw, selected, highlight, onClick) {
+    const row = document.createElement("div");
+    row.className = "row" + (selected ? " selected" : "");
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", selected ? "true" : "false");
+    row.title = entry.path;
+    const sec = rowSecondary(entry);
+    row.innerHTML =
+      iconMarkup(entry.isDir) +
+      `<div class="name">${highlight ? nameMarkup(entry.name, raw) : escapeHtml(entry.name)}</div>` +
+      `<div class="path">${escapeHtml(sec.parent)}<span class="meta">${escapeHtml(sec.text.slice(sec.parent.length))}</span></div>`;
+    row.addEventListener("click", onClick);
+    return row;
+  }
+
+  function renderSearchList() {
+    const raw = state.query;
+    const frag = document.createDocumentFragment();
+    if (state.isRecents) {
+      if (state.hits.length === 0) {
+        listEl.innerHTML = `<div class="empty">Escribí para buscar archivos y carpetas</div>`;
+        return;
+      }
+      const label = document.createElement("div");
+      label.className = "section-label";
+      label.textContent = "Recientes";
+      frag.appendChild(label);
+    } else if (state.hits.length === 0 && !state.calc) {
+      listEl.innerHTML = `<div class="empty">Sin resultados</div>`;
+      return;
+    }
+
+    if (state.calc) {
+      const card = document.createElement("div");
+      card.className = "calc-card";
+      card.title = "Enter copia el resultado";
+      card.innerHTML =
+        `<div><div class="calc-expr">${escapeHtml(state.calc.expr)} =</div>` +
+        `<div class="calc-value">${escapeHtml(state.calc.formatted)}</div></div>` +
+        `<div class="calc-hint">Enter copia</div>`;
+      card.addEventListener("click", copyCalcResult);
+      frag.appendChild(card);
+    }
+
+    state.hits.forEach((hit, index) => {
+      const e = hit.entry;
+      frag.appendChild(makeRow(e, raw, index === state.selected, true, () => openEntry(e)));
+    });
+    listEl.innerHTML = "";
+    listEl.appendChild(frag);
+  }
+
+  function renderFolderList() {
+    const raw = state.query;
+    if (state.folderNote === "notfound") {
+      listEl.innerHTML = `<div class="empty">Ruta no encontrada</div>`;
+      return;
+    }
+    if (state.folderNote === "empty") {
+      listEl.innerHTML = `<div class="empty">Carpeta vacía</div>`;
+      return;
+    }
+    if (state.folderItems.length === 0) {
+      const msg = raw.trim() === "" ? "Carpeta vacía" : "Sin resultados";
+      listEl.innerHTML = `<div class="empty">${msg}</div>`;
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    state.folderItems.forEach((item, index) => {
+      const e = item.entry;
+      let row;
+      if (item.jump) {
+        row = makeRow(e, raw, index === state.selected, false, () => navigateTo(e.path, true));
+        row.querySelector(".path").textContent = "Enter o clic para ir a esta carpeta";
+      } else {
+        row = makeRow(e, raw, index === state.selected, true, () => {
+          if (e.isDir) navigateTo(e.path, true);
+          else openEntry(e);
+        });
+      }
+      frag.appendChild(row);
+    });
+    listEl.innerHTML = "";
+    listEl.appendChild(frag);
+  }
+
+  function renderList() {
+    const panelsOpen = state.showFilters || state.showSettings;
+    contentEl.classList.toggle("folder-mode", state.mode === "folder");
+    contentEl.classList.toggle("filters-open", panelsOpen);
+    if (panelsOpen) {
+      filtersEl.classList.toggle("hidden", !state.showFilters);
+      settingsEl.classList.toggle("hidden", !state.showSettings);
+      listEl.classList.add("hidden");
+      return;
+    }
+    filtersEl.classList.add("hidden");
+    settingsEl.classList.add("hidden");
+    listEl.classList.remove("hidden");
+    if (state.mode === "search") renderSearchList();
+    else renderFolderList();
+  }
+
+  function renderBreadcrumb() {
+    const show = state.mode === "folder" && !state.showFilters && !state.showSettings;
+    breadcrumbEl.classList.toggle("hidden", !show);
+    if (!show) return;
+    const parts = state.folderPath.split("\\");
+    let acc = "";
+    breadcrumbEl.innerHTML = "";
+    parts.forEach((part, i) => {
+      acc = i === 0 ? part : acc + "\\" + part;
+      if (i > 0) {
+        const sep = document.createElement("span");
+        sep.className = "crumb-sep";
+        sep.textContent = "›";
+        breadcrumbEl.appendChild(sep);
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "crumb" + (i === parts.length - 1 ? " current" : "");
+      btn.textContent = part;
+      const path = acc;
+      btn.addEventListener("click", () => navigateTo(path, true));
+      breadcrumbEl.appendChild(btn);
+    });
+    breadcrumbEl.scrollLeft = breadcrumbEl.scrollWidth;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Vista previa
+  // ---------------------------------------------------------------------------
+  const MOCK_SNIPPETS = {
+    "score.rs": "//! Scoring por tiers y path del padre.\n\npub const TIER_NAME_EXACT: u8 = 5;\n\npub fn score_in(q: &Query, name: &str,\n    parent_rel: Option<&str>, is_dir: bool) -> Option<u64> {\n    // ...\n}\n",
+    "app.rs": "impl eframe::App for SpotliteApp {\n    fn logic(&mut self, ctx: &egui::Context, ..) {\n        // hotkeys, tray, resultados\n    }\n}\n\nfn draw_results(..) {\n    ScrollArea::vertical()\n        .show_rows(ui, ROW_HEIGHT, hits.len(), ..);\n}\n",
+    "README.md": "# Spotlite — Spotlight para Windows\n\nOverlay nativo en Rust + egui.\n\n- índice en memoria (138k entradas, 5.1 MiB)\n- búsqueda 2–13 ms\n- filtros ext: / kind: / size: / fecha:\n",
+    "PLAN.md": "# Plan por vertical slices\n\n| VS | Estado |\n|---|---|\n| VS12 | ✅ |\n| VS13 | 🔄 metadata + preview |\n",
+    "Cargo.toml": "[workspace]\nresolver = \"3\"\nmembers = [\"crates/*\"]\n\n[profile.release]\nlto = true\ncodegen-units = 1\n",
+    "generar_recibo.py": "\"\"\"Genera el recibo mensual en PDF.\"\"\"\n\nimport argparse\n\ndef main():\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\"mes\")\n    # ...\n",
+  };
+
+  function snippetFor(entry) {
+    if (MOCK_SNIPPETS[entry.name]) return MOCK_SNIPPETS[entry.name];
+    const meta = metaOf(entry);
+    if (meta.ext === "html") return "<!-- vista previa de ejemplo (mock) -->\n<!doctype html>\n<html>…\n";
+    if (meta.ext === "bat") return "@echo off\nrem vista previa de ejemplo (mock)\necho Generando recibo…\n";
+    if (meta.kind === "texto") return `// ${entry.name}\n// vista previa de ejemplo: el mock no lee el archivo real\n\n…\n`;
+    return "…\n";
+  }
+
+  function previewBodyHtml(entry) {
+    const meta = metaOf(entry);
+    if (meta.kind === "carpeta") {
+      const node = dirNodes.get(entry.path.toLowerCase());
+      const kids = node
+        ? [...sortedDirNodes(node).map(d => ({ name: d.name, dir: true })),
+           ...sortedFiles(node).map(f => ({ name: f.name, dir: false }))]
+        : [];
+      if (kids.length === 0) return `<div class="pv-doc"><div>${escapeHtml(entry.name)}</div><div>Carpeta vacía</div></div>`;
+      const shown = kids.slice(0, 6);
+      const more = kids.length - shown.length;
+      return `<div class="pv-kids">` +
+        shown.map(k => `<div class="pv-kid${k.dir ? " dir" : ""}"><span class="dot"></span><span>${escapeHtml(k.name)}</span></div>`).join("") +
+        (more > 0 ? `<div class="pv-more">… y ${more} más</div>` : "") +
+        `</div>`;
+    }
+    if (meta.kind === "app") {
+      return `<div class="pv-doc"><div class="pv-doc-badge">APP</div><div>Aplicación instalada<br>(vista previa de ejemplo)</div></div>`;
+    }
+    if (meta.kind === "imagen") {
+      return `<div class="pv-img">
+        <svg viewBox="0 0 200 110" role="img" aria-label="Vista previa de imagen simulada">
+          <defs>
+            <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#37476e"/><stop offset="1" stop-color="#d5906a"/>
+            </linearGradient>
+          </defs>
+          <rect width="200" height="110" fill="url(#sky)"/>
+          <circle cx="142" cy="34" r="15" fill="#ffd58a" opacity=".9"/>
+          <polygon points="0,110 60,48 105,88 138,62 200,110" fill="#263248" opacity=".95"/>
+          <polygon points="0,110 38,78 86,110" fill="#1b2436"/>
+        </svg>
+        <div class="pv-caption">Vista previa de imagen (simulada)</div>
+      </div>`;
+    }
+    if (meta.ext === "pdf") {
+      return `<div class="pv-doc"><div class="pv-doc-badge">PDF</div><div>Vista previa de PDF no incluida en el mock.<br>Enter lo abre con tu visor.</div></div>`;
+    }
+    if (meta.kind === "texto") {
+      return `<pre class="pv-code">${escapeHtml(snippetFor(entry))}</pre>`;
+    }
+    return `<div class="pv-doc"><div class="pv-doc-badge">${escapeHtml(meta.typeLabel)}</div><div>Vista previa de ejemplo para este tipo de archivo.</div></div>`;
+  }
+
+  function selectedPreviewEntry() {
+    if (state.showFilters || state.showSettings) return null;
+    if (state.mode === "search") {
+      const hit = state.hits[state.selected];
+      return hit ? hit.entry : null;
+    }
+    const item = state.folderItems[state.selected];
+    return item ? item.entry : null;
+  }
+
+  function renderPreview() {
+    const entry = selectedPreviewEntry();
+    const active = state.showPreview && !state.showFilters && !state.showSettings && !!entry;
+    contentEl.classList.toggle("with-preview", active);
+    previewEl.classList.toggle("hidden", !active);
+    previewToggle.classList.toggle("active", state.showPreview);
+    if (!active) {
+      previewEl.innerHTML = "";
+      return;
+    }
+    const meta = metaOf(entry);
+    const size = meta.sizeBytes != null ? formatSize(meta.sizeBytes) : null;
+    const rows = [`<div class="pv-mrow"><span class="pv-k">Tipo</span><span class="pv-v">${escapeHtml(meta.typeLabel)}</span></div>`];
+    if (size) rows.push(`<div class="pv-mrow"><span class="pv-k">Tamaño</span><span class="pv-v">${escapeHtml(size)}</span></div>`);
+    if (meta.kind === "carpeta") rows.push(`<div class="pv-mrow"><span class="pv-k">Contenido</span><span class="pv-v">${meta.elements} elemento${meta.elements === 1 ? "" : "s"}</span></div>`);
+    rows.push(`<div class="pv-mrow"><span class="pv-k">Modificado</span><span class="pv-v">${escapeHtml(meta.dateLabel)}</span></div>`);
+    rows.push(`<div class="pv-mrow"><span class="pv-k">Ruta</span><span class="pv-v" title="${escapeHtml(entry.path)}">${escapeHtml(parentDir(entry.path))}</span></div>`);
+    previewEl.innerHTML =
+      `<div class="pv-head"><div class="pv-name">${escapeHtml(entry.name)}</div>` +
+      `<div class="pv-type">${escapeHtml(meta.typeLabel)} · vista previa</div></div>` +
+      `<div class="pv-body">${previewBodyHtml(entry)}</div>` +
+      `<div class="pv-meta">${rows.join("")}<div class="pv-note">Metadatos simulados (fixture)</div></div>`;
+  }
+
+  function updateModeUI() {
+    const folder = state.mode === "folder";
+    input.placeholder = folder ? PLACEHOLDER_FOLDER : PLACEHOLDER_SEARCH;
+    modeSearchBtn.classList.toggle("active", !folder);
+    modeFolderBtn.classList.toggle("active", folder);
+    modeSearchBtn.setAttribute("aria-selected", folder ? "false" : "true");
+    modeFolderBtn.setAttribute("aria-selected", folder ? "true" : "false");
+    filtersToggle.classList.toggle("active", state.showFilters);
+    settingsToggle.classList.toggle("active", state.showSettings);
+    previewToggle.classList.toggle("active", state.showPreview);
+    settingsToggle.textContent = "⚙";
+  }
+
+  function renderFooter() {
+    filtersToggle.textContent = state.dirty ? "Filtros •" : "Filtros";
+
+    const count = state.mode === "search" ? state.hits.length : state.folderItems.length;
+    let leftText;
+    if (state.showFilters) {
+      leftText = "Panel de filtros abierto · Esc para cerrar";
+    } else if (state.showSettings) {
+      leftText = "Ajustes abiertos · Esc para cerrar";
+    } else if (state.query.trim() === "") {
+      leftText = state.mode === "search"
+        ? "↑↓ navegar · Enter abrir · Ctrl+C copiar · Tab carpetas · Esc ocultar"
+        : "Enter entrar · Backspace subir · Tab buscar · Ctrl+Shift+Enter revelar · Esc cerrar";
+    } else {
+      leftText = `${count} resultado${count === 1 ? "" : "s"}`;
+    }
+    footerText.textContent = leftText;
+
+    if (state.status) {
+      statusEl.textContent = state.status.message;
+      statusEl.classList.add("accent");
+    } else {
+      statusEl.textContent = state.settings.hotkey;
+      statusEl.classList.remove("accent");
+    }
+  }
+
+  function renderAll() {
+    renderList();
+    renderBreadcrumb();
+    renderPreview();
+    renderFooter();
+    updateModeUI();
+  }
+
+  function updateFiltersUI() {
+    filtersEl.classList.toggle("hidden", !state.showFilters);
+    reindexBtn.disabled = state.reindexing;
+    reindexingLabel.classList.toggle("hidden", !state.reindexing);
+    for (const cb of filtersEl.querySelectorAll("input[data-cat]")) {
+      cb.checked = state.enabled[cb.dataset.cat];
+    }
+  }
+
+  function rerunCurrent() {
+    if (state.mode === "search") {
+      state.calc = null;
+      state.isRecents = false;
+      if (state.query.trim() === "") {
+        state.isRecents = true;
+        state.hits = RECENT_ENTRIES;
+      } else {
+        state.calc = evalArithmetic(state.query);
+        state.hits = computeHits(state.query);
+      }
+      if (state.selected >= state.hits.length) state.selected = 0;
+    } else {
+      computeFolderView();
+      if (state.selected >= state.folderItems.length) state.selected = 0;
+    }
+    renderAll();
+  }
+
+  function currentRowsLength() {
+    return state.mode === "search" ? state.hits.length : state.folderItems.length;
+  }
+
+  function selectedEntry() {
+    if (state.mode === "search") {
+      const hit = state.hits[state.selected];
+      return hit ? hit.entry : null;
+    }
+    const item = state.folderItems[state.selected];
+    return item ? item.entry : null;
+  }
+
+  function scrollSelectedIntoView() {
+    const row = listEl.querySelector(".row.selected");
+    if (row) row.scrollIntoView({ block: "nearest" });
+  }
+
+  function setStatus(message) {
+    if (state.status && state.status.timer) clearTimeout(state.status.timer);
+    const ttl = (message.startsWith("Reindexado") || message.startsWith("Error al reindexar")) ? 6000 : 2000;
+    const timer = setTimeout(() => {
+      state.status = null;
+      renderFooter();
+    }, ttl);
+    state.status = { message, timer };
+    renderFooter();
+  }
+
+  function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).catch(() => {});
+      }
+    } catch (_) { /* clipboard bloqueado: igual mostramos el status */ }
+  }
+
+  function copyCalcResult() {
+    if (!state.calc) return;
+    copyText(state.calc.formatted);
+    setStatus(`Resultado copiado: ${state.calc.formatted}`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Modo Carpetas: navegación / vista
+  // ---------------------------------------------------------------------------
+  function computeFolderView() {
+    const raw = state.query.trim();
+    state.folderNote = null;
+    if (looksLikePath(raw)) {
+      const typed = normalizeTypedPath(raw);
+      const node = dirNodes.get(typed.toLowerCase());
+      if (node) {
+        state.folderItems = [{
+          entry: { name: node.path, isDir: true, path: node.path },
+          jump: true,
+        }];
+      } else {
+        state.folderItems = [];
+        state.folderNote = "notfound";
+      }
+      return;
+    }
+    const node = dirNodes.get(state.folderPath.toLowerCase());
+    if (!node) {
+      state.folderItems = [];
+      state.folderNote = "empty";
+      return;
+    }
+    const dirs = sortedDirNodes(node).map(d => ({
+      entry: { name: d.name, isDir: true, path: d.path },
+      jump: false,
+    }));
+    const files = sortedFiles(node).map(f => ({ entry: f, jump: false }));
+    let items = [...dirs, ...files];
+    const q = parseQuery(raw);
+    if (!q.empty) items = items.filter(it => nameMatchesQuery(it.entry, q));
+    state.folderItems = items;
+    if (items.length === 0) {
+      const total = dirs.length + files.length;
+      state.folderNote = total === 0 ? "empty" : "noresults";
+    }
+  }
+
+  function navigateTo(path, clearQuery = true) {
+    const node = dirNodes.get(path.toLowerCase());
+    if (!node) return;
+    state.folderPath = node.path;
+    if (clearQuery) {
+      state.query = "";
+      state.folderQuery = "";
+      input.value = "";
+    }
+    state.selected = 0;
+    rerunCurrent();
+    listEl.scrollTop = 0;
+    if (!state.showFilters && !state.showSettings) input.focus();
+  }
+
+  function navigateParent() {
+    const node = dirNodes.get(state.folderPath.toLowerCase());
+    if (!node) return;
+    const parentPath = parentDir(node.path);
+    if (parentPath && parentPath !== node.path && dirNodes.has(parentPath.toLowerCase())) {
+      navigateTo(dirNodes.get(parentPath.toLowerCase()).path, true);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Paneles (filtros / ajustes) y modo
+  // ---------------------------------------------------------------------------
+  function toggleSettings(open) {
+    state.showSettings = open;
+    state.showFilters = false;
+    settingsEl.classList.toggle("hidden", !state.showSettings);
+    updateFiltersUI();
+    renderAll();
+    if (open) input.blur();
+    else input.focus();
+  }
+
+  function setMode(next) {
+    if (next === state.mode) {
+      if (!state.showFilters && !state.showSettings) input.focus();
+      return;
+    }
+    if (state.mode === "search") state.searchQuery = state.query;
+    else state.folderQuery = state.query;
+
+    if (next === "folder") {
+      const sel = state.mode === "search" ? state.hits[state.selected] : null;
+      if (sel) {
+        const node = dirNodes.get(parentDir(sel.entry.path).toLowerCase());
+        if (node) state.folderPath = node.path;
+      }
+    }
+    state.mode = next;
+    state.query = next === "search" ? state.searchQuery : state.folderQuery;
+    input.value = state.query;
+    state.selected = 0;
+    rerunCurrent();
+    if (state.showFilters || state.showSettings) input.blur();
+    else input.focus();
+  }
+
+  function setQuery(text) {
+    input.value = text;
+    state.query = text;
+    state.selected = 0;
+    if (!state.visible) showWindow();
+    rerunCurrent();
+    input.focus();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Ventana visible/oculta
+  // ---------------------------------------------------------------------------
+  function showWindow() {
+    state.visible = true;
+    win.classList.remove("hidden");
+    hiddenHint.classList.add("hidden");
+    input.focus();
+  }
+
+  function hideWindow(detail) {
+    state.visible = false;
+    win.classList.add("hidden");
+    hiddenHint.classList.remove("hidden");
+    hhSub.textContent = detail || "";
+    hhSub.classList.toggle("hidden", !detail);
+    input.blur();
+  }
+
+  function toggleVisible() {
+    if (state.visible) hideWindow("");
+    else showWindow();
+  }
+
+  function openEntry(entry) {
+    hideWindow(`Abriría (simulado): ${entry.path}`);
+  }
+
+  function revealEntry(entry) {
+    hideWindow(`Revelaría en el Explorador (simulado): ${entry.path}`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Input / chips de ejemplo
+  // ---------------------------------------------------------------------------
+  input.addEventListener("input", () => {
+    state.query = input.value;
+    state.selected = 0;
+    rerunCurrent();
+  });
+
+  document.querySelectorAll(".sample").forEach(btn => {
+    btn.addEventListener("click", () => {
+      if (state.mode !== "search") setMode("search");
+      if (state.showFilters || state.showSettings) {
+        state.showFilters = false;
+        state.showSettings = false;
+        updateFiltersUI();
+      }
+      setQuery(btn.dataset.q);
+    });
+  });
+
+  // ---------------------------------------------------------------------------
+  // Teclado
+  // ---------------------------------------------------------------------------
+  window.addEventListener("keydown", (e) => {
+    if (e.altKey && e.code === "Space") {
+      e.preventDefault();
+      toggleVisible();
+      return;
+    }
+    if (!state.visible) return;
+
+    const key = e.key;
+
+    if (key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+      if (!state.showFilters && !state.showSettings) {
+        e.preventDefault();
+        setMode(state.mode === "search" ? "folder" : "search");
+      }
+      return;
+    }
+
+    if (key === "Escape") {
+      e.preventDefault();
+      if (state.showFilters) {
+        toggleFilters(false);
+      } else if (state.showSettings) {
+        toggleSettings(false);
+      } else if (state.query !== "") {
+        setQuery("");
+      } else {
+        hideWindow("");
+      }
+      return;
+    }
+
+    if (key === "Backspace" && state.mode === "folder" && !state.showFilters && !state.showSettings &&
+        input.value === "" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      navigateParent();
+      return;
+    }
+
+    if (key === "ArrowUp" && e.altKey && state.mode === "folder" && !state.showFilters && !state.showSettings) {
+      e.preventDefault();
+      navigateParent();
+      return;
+    }
+
+    if (key === "ArrowDown") {
+      e.preventDefault();
+      const len = currentRowsLength();
+      if (len > 0) {
+        state.selected = (state.selected + 1) % len;
+        renderAll();
+        scrollSelectedIntoView();
+      }
+      return;
+    }
+
+    if (key === "ArrowUp") {
+      e.preventDefault();
+      const len = currentRowsLength();
+      if (len > 0) {
+        state.selected = (state.selected + len - 1) % len;
+        renderAll();
+        scrollSelectedIntoView();
+      }
+      return;
+    }
+
+    if (key === "Enter") {
+      if (state.mode === "folder") {
+        const item = state.folderItems[state.selected];
+        if (!item) return;
+        if (e.ctrlKey && e.shiftKey) {
+          e.preventDefault();
+          revealEntry(item.entry);
+          return;
+        }
+        if (!e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) {
+          e.preventDefault();
+          if (item.jump || item.entry.isDir) navigateTo(item.entry.path, true);
+          else openEntry(item.entry);
+        }
+        return;
+      }
+      if (state.calc && state.hits.length === 0) {
+        e.preventDefault();
+        copyCalcResult();
+        return;
+      }
+      const hit = state.hits[state.selected];
+      if (!hit) return;
+      e.preventDefault();
+      if (e.ctrlKey && e.shiftKey) revealEntry(hit.entry);
+      else if (!e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey) openEntry(hit.entry);
+      return;
+    }
+
+    if ((e.ctrlKey || e.metaKey) && (key === "c" || key === "C") && !e.shiftKey && !e.altKey) {
+      const entry = selectedEntry();
+      if (!entry) return;
+      e.preventDefault();
+      copyText(entry.path);
+      setStatus("Path copiado al portapapeles");
+    }
+  });
+
+  // Clic en la ventana: el input recupera foco (salvo en paneles).
+  win.addEventListener("mousedown", (e) => {
+    if (state.showFilters || state.showSettings) return;
+    if (e.target.closest(".dz")) return;
+    if (e.target === input) return;
+    if (e.target.closest(".row")) return;
+    if (e.target.closest(".calc-card")) return;
+    if (e.target.closest("button")) return;
+    if (e.target.closest(".breadcrumb")) return;
+    if (e.target.closest(".mode-switch")) return;
+    setTimeout(() => { if (state.visible && !state.showFilters && !state.showSettings) input.focus(); }, 0);
+  });
+
+  modeSearchBtn.addEventListener("click", () => setMode("search"));
+  modeFolderBtn.addEventListener("click", () => setMode("folder"));
+  previewToggle.addEventListener("click", () => {
+    state.showPreview = !state.showPreview;
+    setPreview.checked = state.showPreview;
+    renderAll();
+    if (!state.showFilters && !state.showSettings) input.focus();
+  });
+  settingsToggle.addEventListener("click", () => toggleSettings(!state.showSettings));
+
+  // ---------------------------------------------------------------------------
+  // Panel de filtros
+  // ---------------------------------------------------------------------------
+  function toggleFilters(open) {
+    state.showFilters = open;
+    if (open) state.showSettings = false;
+    updateFiltersUI();
+    renderAll();
+    if (open) input.blur();
+    else input.focus();
+  }
+
+  filtersToggle.addEventListener("click", () => toggleFilters(!state.showFilters));
+  closeFiltersBtn.addEventListener("click", () => toggleFilters(false));
+  settingsCloseBtn.addEventListener("click", () => toggleSettings(false));
+
+  filtersEl.querySelectorAll("input[data-cat]").forEach(cb => {
+    cb.addEventListener("change", () => {
+      state.enabled[cb.dataset.cat] = cb.checked;
+      state.dirty = true;
+      updateFiltersUI();
+      renderFooter();
+    });
+  });
+
+  reindexBtn.addEventListener("click", () => {
+    if (state.reindexing) return;
+    state.reindexing = true;
+    updateFiltersUI();
+    renderFooter();
+    setTimeout(() => {
+      state.reindexing = false;
+      state.dirty = false;
+      updateFiltersUI();
+      setStatus("Reindexado: 138424 entradas (508 excluidas, 527 apps) en 943 ms");
+      renderFooter();
+    }, 900);
+  });
+
+  // Ajustes (mock visual)
+  setHotkey.addEventListener("change", () => {
+    state.settings.hotkey = setHotkey.value;
+    renderFooter();
+  });
+  setAutostart.addEventListener("change", () => {
+    state.settings.autostart = setAutostart.checked;
+  });
+  setWatcher.addEventListener("change", () => {
+    state.settings.watcher = setWatcher.checked;
+  });
+  setPreview.addEventListener("change", () => {
+    state.showPreview = setPreview.checked;
+    renderAll();
+  });
+
+  // ---------------------------------------------------------------------------
+  // Arrastre de la ventana (zonas: banda superior, lupa, márgenes, banda inferior)
+  // ---------------------------------------------------------------------------
+  let posInitialized = false;
+  function initWindowPosition() {
+    const sr = stage.getBoundingClientRect();
+    const left = Math.max(8, Math.round((sr.width - 680) / 2));
+    const top = sr.height >= 560 ? Math.min(96, Math.round(sr.height * 0.13)) : 24;
+    win.style.left = left + "px";
+    win.style.top = top + "px";
+    posInitialized = true;
+  }
+
+  let drag = null;
+  document.querySelectorAll(".dz").forEach(zone => {
+    zone.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      const wr = win.getBoundingClientRect();
+      drag = { id: e.pointerId, dx: e.clientX - wr.left, dy: e.clientY - wr.top, moved: false, zone };
+      zone.setPointerCapture(e.pointerId);
+      zone.classList.add("dragging");
+    });
+    zone.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const sr = stage.getBoundingClientRect();
+      let left = e.clientX - sr.left - drag.dx;
+      let top = e.clientY - sr.top - drag.dy;
+      const maxLeft = Math.max(0, sr.width - win.offsetWidth);
+      const maxTop = Math.max(0, sr.height - win.offsetHeight);
+      left = Math.min(Math.max(left, 0), maxLeft);
+      top = Math.min(Math.max(top, 0), maxTop);
+      win.style.left = left + "px";
+      win.style.top = top + "px";
+      drag.moved = true;
+    });
+    const finish = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const wasClick = !drag.moved;
+      drag.zone.classList.remove("dragging");
+      drag = null;
+      if (wasClick && state.visible && !state.showFilters && !state.showSettings) input.focus();
+    };
+    zone.addEventListener("pointerup", finish);
+    zone.addEventListener("pointercancel", finish);
+  });
+
+  window.addEventListener("resize", () => {
+    if (!posInitialized) { initWindowPosition(); return; }
+    const sr = stage.getBoundingClientRect();
+    const left = Math.min(Math.max(parseFloat(win.style.left) || 0, 0), Math.max(0, sr.width - win.offsetWidth));
+    const top = Math.min(Math.max(parseFloat(win.style.top) || 0, 0), Math.max(0, sr.height - win.offsetHeight));
+    win.style.left = left + "px";
+    win.style.top = top + "px";
+  });
+
+  showBtn.addEventListener("click", showWindow);
+
+  // ---------------------------------------------------------------------------
+  // Arranque
+  // ---------------------------------------------------------------------------
+  initWindowPosition();
+  updateFiltersUI();
+  updateModeUI();
+  rerunCurrent();
+  input.focus();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+[package]
+name = "spotlite-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "spotlite"
+path = "src/main.rs"
+
+[dependencies]
+spotlite-apps = { path = "../spotlite-apps" }
+spotlite-calc = { path = "../spotlite-calc" }
+spotlite-config = { path = "../spotlite-config" }
+spotlite-core = { path = "../spotlite-core" }
+spotlite-frecency = { path = "../spotlite-frecency" }
+spotlite-index = { path = "../spotlite-index" }
+spotlite-preview = { path = "../spotlite-preview" }
+spotlite-store = { path = "../spotlite-store" }
+spotlite-walk = { path = "../spotlite-walk" }
+eframe = { version = "0.38.1", default-features = false, features = ["wgpu", "default_fonts", "clipboard"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "bmp"] }
+global-hotkey = "0.11"
+tray-icon = { version = "0.28", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.48", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

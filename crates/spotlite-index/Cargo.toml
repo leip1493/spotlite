@@ -1,0 +1,13 @@
+[package]
+name = "spotlite-index"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+spotlite-core = { path = "../spotlite-core" }
+nucleo-matcher = "0.3.1"
+rayon = "1"
+
+[dev-dependencies]
+proptest = "1"

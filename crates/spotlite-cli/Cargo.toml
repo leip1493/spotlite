@@ -1,0 +1,18 @@
+[package]
+name = "spotlite-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "spotlite-cli"
+path = "src/main.rs"
+
+[dependencies]
+spotlite-core = { path = "../spotlite-core" }
+spotlite-index = { path = "../spotlite-index" }
+spotlite-store = { path = "../spotlite-store" }
+spotlite-walk = { path = "../spotlite-walk" }
+spotlite-watch = { path = "../spotlite-watch" }
+spotlite-apps = { path = "../spotlite-apps" }
+spotlite-config = { path = "../spotlite-config" }

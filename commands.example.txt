@@ -1,0 +1,13 @@
+# Recetas de Spotlite — copiar como %LOCALAPPDATA%\spotlite\commands.txt
+# Formato: Nombre visible | comando (máximo 64 recetas, 80 chars nombre, 1024 chars comando)
+# Placeholders: {path} {parent} {name} {stem} {ext}
+# Los placeholders se expanden YA entrecomillados y validados: no agregues comillas alrededor.
+# Valores con comillas, '%' o caracteres de control se rechazan por seguridad.
+# Se ejecutan con `cmd /D /V:OFF /S /C` y SIEMPRE piden confirmación mostrando el comando expandido.
+
+# Abrir en tu editor (ajustá el comando a tu herramienta):
+# Abrir en VS Code | code {path}
+# Abrir carpeta en VS Code | code {path}
+# Abrir terminal en la carpeta | wt -d {parent}
+# Listar contenido en consola | cmd /K dir {parent}
+# Copiar nombre a un archivo temporal | cmd /C echo {name}>"%TEMP%\spotlite-receta.txt"
