@@ -13,7 +13,15 @@ cargo test -p spotlite-core
 cargo test -p spotlite-index
 ```
 
-Estado esperado al escribir esto: **401 tests verdes, 4 ignorados** (1 perf de índice + 3 de USN elevados). El clippy se corre con `-D warnings`; los warnings de código muerto rompen el gate. CI en `.github/workflows/ci.yml` corre fmt, clippy y tests en `windows-latest`.
+Estado esperado al escribir esto: **467 tests verdes, 6 ignorados** (1 perf de índice + 2 de red del actualizador + 3 de USN elevados) y **53 tests Pester** en scripts. El clippy se corre con `-D warnings`; los warnings de código muerto rompen el gate. CI en `.github/workflows/ci.yml` corre fmt, clippy, tests Rust, parser de scripts y Pester en `windows-latest`.
+
+Tests de scripts (PowerShell 5.1 con Pester 3.4, sin tocar la tarea programada real):
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Invoke-Pester -Script scripts/tests/Scripts.Tests.ps1 -EnableExit"
+```
+
+Helpers de release: `scripts/validate-tag.ps1 -Tag v0.1.0 -CargoToml Cargo.toml` y `scripts/extract-changelog.ps1 -Version 0.1.0 -ChangelogPath CHANGELOG.md -OutNotesPath release-notes.md -OutBodyPath release-body.md`.
 
 Property test del índice contra el modelo `BTreeMap`:
 

@@ -1,6 +1,6 @@
 # Spotlite — Spotlight para Windows en Rust
 
-> Estado: **VS1–VS20 cerrados — 401 tests verdes en workspace (+4 ignorados: 1 perf + 3 USN elevados); `cargo fmt` y `clippy -D warnings` limpios; release y selftest release verificados; `dist/` actualizado**. Pendientes honestos en §9. Workspace: `spotlikes-windows/spotlite/`.
+> Estado: **VS1–VS21.1 cerrados — 467 tests verdes en workspace (+6 ignorados: 1 perf + 2 red del actualizador + 3 USN elevados) y 53 tests Pester en scripts; `cargo fmt` y `clippy -D warnings` limpios; auditoría adversarial pre-v0.1.0 corregida; release y selftest release verificados; workflow de release, instalador sin Rust y actualizador con ventana de novedades listos; `dist/` local actualizado**. Pendientes honestos en §10. Workspace: `spotlikes-windows/spotlite/`.
 > Fecha: 2026-12-16 · Máquina objetivo: i5-9400F, 6 hilos, Windows 10 19045, 4 volúmenes NTFS (C 479 GB, D 2 TB, E 120 GB, F 1 TB).
 
 ## 1. Objetivo y métricas de éxito
@@ -211,3 +211,24 @@ Pendientes honestos (no hechos / no verificados):
 - **USN/MFT**: los 3 tests elevados no se corrieron (requieren UAC); falta helper elevado (tarea programada/servicio + named pipe) y `index --elevated`.
 - **Rendimiento**: RAM ~640 MB con 1.7M entradas sigue lejos de la meta 60–150 MB/1M (se mejoró `Slot` 64→56 B y carga sin clonar entradas, y p95 de búsqueda quedó <16 ms en 200k, pero falta arena de paths/streaming de decode para bajar el pico).
 - **Entrega**: sin firma Authenticode ni VersionInfo embebida; release con `panic="abort"` y LTO tarda ~5m44s la primera vez tras cambiar el perfil.
+
+## 10. VS21 — Release, instalador y actualizador (cierre)
+
+Implementado con TDD y verificado por el orquestador:
+
+- **Release pipeline**: `.github/workflows/release.yml` (tags `v*`): valida que el tag coincida con la versión del workspace, corre `fmt`, `clippy -D warnings`, `tests`, build release, empaqueta `spotlite-windows-x64.zip` (binarios + instaladores + README/CHANGELOG/LICENSE/`commands.example.txt`), binarios sueltos, `latest.json` (versión/tag/notas/SHA-256 de assets), `SHA256SUMS.txt` y publica el GitHub Release con las notas extraídas de `CHANGELOG.md`.
+- **Instalador sin Rust**: `scripts/install-release.ps1` + `Instalar Spotlite.cmd` / `Desinstalar Spotlite.cmd`; copia binarios a `%LOCALAPPDATA%\spotlite\bin`, indexa root + apps, registra tarea `Spotlite` opcional. Probado en sandbox (`LOCALAPPDATA` temporal): 285 entradas (284 apps + 1 archivo) indexadas en 1.43 s, búsqueda OK.
+- **Actualizador**: crate puro `spotlite-update` (36 tests: allowlist/URLs, parseo `latest.json`, SemVer, `Sha256` incremental, límites de notas) + `crates/spotlite-app/src/updater.rs` (WinHTTP streaming, redirects manuales revalidados, helper `--apply-update` transaccional con rollback y re-hash, `whats_new.txt`/`update_error.txt`). UI en Ajustes + ventana modal de actualización con changelog + ventana de novedades una vez al arrancar; variables `=1` estrictas y `SPOTLITE_UPDATE_URL` solo debug.
+- **Verificación**: `cargo test --workspace` **467 passed / 0 failed / 6 ignored** y **53 tests Pester**; `fmt` y `clippy --workspace --all-targets -- -D warnings` limpios; smokes de red (`#[ignore]`) ejecutados OK; selftest dev-opt y release OK con fixture chico aislado (PNG inspeccionados); `install-release.ps1`/`uninstall.ps1` probados en sandbox; `latest.json` UTF-8 sin BOM y `SHA256SUMS.txt` locales verificados.
+- **Artefactos locales**: `dist/spotlite-windows-x64.zip` (5.54 MiB), `dist/spotlite.exe` (10.78 MiB), `dist/spotlite-cli.exe` (0.71 MiB), `dist/latest.json`, `dist/SHA256SUMS.txt`.
+- **Pendientes**: publicar la release real (requiere commit/push + tag `v0.1.0`, aprobación explícita); firma Authenticode/VersionInfo; smoke manual del updater contra una release v0.2.0 real; watcher en vivo, multi-root, iconos, etc. de §9.
+
+### Cierre de auditoría adversarial pre-v0.1.0 (VS21.1)
+
+Tres revisores adversariales bloquearon la release; se corrigieron todos los hallazgos con TDD y subagentes paralelos:
+
+- **Dominio (`spotlite-update`)**: allowlist estricta de hosts HTTPS + validación de URL/redirects (sin userinfo, puerto, backslash, IPs, dominios parecidos), `Sha256` incremental sin `Vec` en heap, límites/truncado UTF-8 seguro de `notes`, validación estricta de `tag` (`v` + SemVer exacto) y tests hostiles/streaming.
+- **Scripts**: `uninstall.ps1` con `ErrorActionPreference=Stop`, validación canónica de `InstallDir`/`LOCALAPPDATA`, espera real de procesos, borrado solo de archivos propios (conserva ajenos y la carpeta si no queda vacía), fallo no silencioso si archivo/tarea bloqueados, `-TaskName`/`-SkipTask`; `install-release.ps1`/`install.ps1` con `-LiteralPath`, reintentos, copia de `uninstall.ps1`/`Desinstalar Spotlite.cmd`, tarea programada con `New-ScheduledTask*` (batería y sin límite de 72 h) y `Start-Process` sin `-WindowStyle Hidden`; `validate-tag.ps1` y `extract-changelog.ps1` UTF-8 sin BOM; suite Pester 3.4 `scripts/tests/Scripts.Tests.ps1` (53 tests).
+- **CI/Release**: acciones pineadas a SHAs reales, `persist-credentials: false`, permisos `contents: read` globales y `contents: write` solo en `publish`, jobs `build`/`publish` separados sin checkout en publish, validación de tag, Pester/parser, smokes reales de CLI/ZIP+instalador/desinstalador/`latest.json` y checksums; `latest.json` UTF-8 sin BOM.
+- **App**: `system_exe`/`cmd_exe_from` con rutas absolutas de Windows (anti PATH hijack, wt.exe por ruta explícita), WinHTTP con proxy automático, timeouts/deadline total, redirecciones manuales revalidadas, descarga en streaming con SHA-256 incremental y limpieza de staging, helper transaccional con `.bak`/rollback, re-hash anti-TOCTOU, `pending_update.json`, `whats_new.txt` consumido una vez, `update_error.txt` visible al arrancar, `SPOTLITE_UPDATE_URL` solo debug, flags `=1` estrictos, `--selftest` aislado de estado real, modal con backdrop/consumo de teclado/notas truncadas, cierre limpio sin `std::process::exit(0)`, toast sin polling cada 100 ms y reenvío de `--snapshot`/`--frecency`/`--exclusions`.
+- **Pendiente manual del mantenedor**: firma Authenticode y firma asimétrica Ed25519/minisign del manifiesto con clave offline en GitHub Secrets. Documentado con honestidad: sin eso, la confianza raíz es GitHub + TLS (SHA-256 cubre integridad/TOCTOU, no compromiso de repo/CI).

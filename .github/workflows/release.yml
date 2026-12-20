@@ -1,0 +1,478 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# Permisos minimos por defecto. contents: write solo existe en el job publish.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Toolchain Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Verificar version del tag
+        id: version
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $global:LASTEXITCODE = 0
+          $output = & ./scripts/validate-tag.ps1 -Tag $env:GITHUB_REF_NAME -CargoToml Cargo.toml
+          if ($LASTEXITCODE -ne 0) {
+            throw "validate-tag.ps1 fallo (codigo $LASTEXITCODE)"
+          }
+          $version = ($output | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            throw "validate-tag.ps1 no imprimio la version"
+          }
+          if ($version -match "\s") {
+            throw "La version devuelta por validate-tag.ps1 no es valida: '$version'"
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version" -Encoding utf8
+          Write-Host "Version verificada para el tag ${env:GITHUB_REF_NAME}: $version"
+
+      - name: Formato
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Sintaxis de scripts PowerShell
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @(Get-ChildItem -Path scripts -Filter *.ps1 -Recurse -File | Sort-Object FullName)
+          if ($files.Count -eq 0) {
+            throw "No se encontraron scripts *.ps1 en scripts/"
+          }
+          $failed = $false
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors -and $errors.Count -gt 0) {
+              $failed = $true
+              foreach ($err in $errors) {
+                Write-Host "ERROR $($file.Name): $($err.Message) (linea $($err.Extent.StartLineNumber))"
+              }
+            } else {
+              Write-Host "OK $($file.Name)"
+            }
+          }
+          if ($failed) {
+            throw "Hay errores de sintaxis en scripts/*.ps1"
+          }
+
+      - name: Tests PowerShell (Pester)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $testsDir = "scripts/tests"
+          if (-not (Test-Path -LiteralPath $testsDir)) { Write-Host "No existe scripts/tests; se omite."; exit 0 }
+          $testFiles = @(Get-ChildItem -Path $testsDir -Filter *.Tests.ps1 -Recurse -File)
+          if ($testFiles.Count -eq 0) { Write-Host "Sin archivos *.Tests.ps1; se omite."; exit 0 }
+          if (-not (Get-Module -ListAvailable -Name Pester)) { throw "Pester no esta instalado en Windows PowerShell." }
+          Import-Module Pester -MinimumVersion 3.4
+          $global:LASTEXITCODE = 0
+          $res = Invoke-Pester -Script scripts/tests/Scripts.Tests.ps1 -PassThru
+          if ($null -eq $res -or $res.TotalCount -eq 0 -or $res.FailedCount -gt 0) {
+            throw "Pester fallo: total=$($res.TotalCount) failed=$($res.FailedCount)"
+          }
+          $global:LASTEXITCODE = 0
+          Write-Host "Pester OK: total=$($res.TotalCount) passed=$($res.PassedCount) failed=$($res.FailedCount)"
+
+      - name: Build release
+        run: cargo build --release -p spotlite-app -p spotlite-cli
+
+      - name: Smoke CLI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $global:LASTEXITCODE = 0
+          $out = & .\target\release\spotlite-cli.exe search --demo "spotlite"
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            throw "spotlite-cli search --demo fallo (codigo $code)"
+          }
+          $text = ($out | Out-String).Trim()
+          if ([string]::IsNullOrWhiteSpace($text)) {
+            throw "spotlite-cli search --demo no produjo salida"
+          }
+          Write-Host $text
+
+      - name: Extraer notas del changelog
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $global:LASTEXITCODE = 0
+          & ./scripts/extract-changelog.ps1 -Version $env:VERSION -ChangelogPath CHANGELOG.md -OutNotesPath release-notes.md -OutBodyPath release-body.md
+          if ($LASTEXITCODE -ne 0) {
+            throw "extract-changelog.ps1 fallo (codigo $LASTEXITCODE)"
+          }
+          foreach ($name in @("release-notes.md", "release-body.md")) {
+            if (-not (Test-Path -LiteralPath $name)) {
+              throw "No se genero $name"
+            }
+            $path = (Resolve-Path -LiteralPath $name).Path
+            $bytes = [IO.File]::ReadAllBytes($path)
+            if ($bytes.Length -eq 0) {
+              throw "$name esta vacio"
+            }
+            if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+              throw "$name tiene BOM (se esperaba UTF-8 sin BOM)"
+            }
+          }
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          $body = [IO.File]::ReadAllText((Resolve-Path -LiteralPath "release-body.md").Path, $utf8)
+          if ($body.StartsWith("`r`n") -or $body.StartsWith("`n") -or $body.StartsWith("`r")) {
+            throw "release-body.md empieza con salto de linea"
+          }
+
+      - name: Empaquetar release y latest.json
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $root = (Get-Location).Path
+          $dist = Join-Path $root "dist"
+          if (Test-Path -LiteralPath $dist) {
+            Remove-Item -LiteralPath $dist -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+
+          $stage = Join-Path $env:RUNNER_TEMP ("spotlite-stage-" + [Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+
+          $zipEntries = @(
+            @{ Src = "target\release\spotlite.exe"; Name = "spotlite.exe" },
+            @{ Src = "target\release\spotlite-cli.exe"; Name = "spotlite-cli.exe" },
+            @{ Src = "scripts\install-release.ps1"; Name = "install-release.ps1" },
+            @{ Src = "scripts\uninstall.ps1"; Name = "uninstall.ps1" },
+            @{ Src = "scripts\Instalar Spotlite.cmd"; Name = "Instalar Spotlite.cmd" },
+            @{ Src = "scripts\Desinstalar Spotlite.cmd"; Name = "Desinstalar Spotlite.cmd" },
+            @{ Src = "README.md"; Name = "README.md" },
+            @{ Src = "CHANGELOG.md"; Name = "CHANGELOG.md" },
+            @{ Src = "LICENSE"; Name = "LICENSE" },
+            @{ Src = "commands.example.txt"; Name = "commands.example.txt" }
+          )
+          foreach ($entry in $zipEntries) {
+            $src = Join-Path $root $entry.Src
+            if (-not (Test-Path -LiteralPath $src)) {
+              throw "Falta archivo requerido para el ZIP: $($entry.Src)"
+            }
+            Copy-Item -LiteralPath $src -Destination (Join-Path $stage $entry.Name) -Force
+          }
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath (Join-Path $dist "spotlite-windows-x64.zip") -Force
+          Remove-Item -LiteralPath $stage -Recurse -Force
+
+          Copy-Item -LiteralPath (Join-Path $root "target\release\spotlite.exe") -Destination (Join-Path $dist "spotlite.exe") -Force
+          Copy-Item -LiteralPath (Join-Path $root "target\release\spotlite-cli.exe") -Destination (Join-Path $dist "spotlite-cli.exe") -Force
+
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          $tag = $env:GITHUB_REF_NAME
+          $version = $env:VERSION
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag"
+          function Get-AssetEntry([string]$name) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist $name)).Hash.ToLowerInvariant()
+            [ordered]@{ url = "$base/$name"; sha256 = $hash }
+          }
+          $bodyPath = (Resolve-Path -LiteralPath "release-body.md").Path
+          $body = [IO.File]::ReadAllText($bodyPath, $utf8)
+          $body = $body.TrimStart("`r", "`n")
+          if ([string]::IsNullOrWhiteSpace($body)) {
+            throw "release-body.md no tiene contenido utilizable"
+          }
+          $latest = [ordered]@{
+            version = $version
+            tag = $tag
+            notes = $body
+            assets = [ordered]@{
+              exe = Get-AssetEntry "spotlite.exe"
+              cli = Get-AssetEntry "spotlite-cli.exe"
+              zip = Get-AssetEntry "spotlite-windows-x64.zip"
+            }
+          }
+          $json = $latest | ConvertTo-Json -Depth 6
+          [IO.File]::WriteAllText((Join-Path $dist "latest.json"), $json, $utf8)
+
+          $sumFiles = @("spotlite-windows-x64.zip", "spotlite.exe", "spotlite-cli.exe", "latest.json")
+          $lines = foreach ($name in $sumFiles) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist $name)).Hash.ToLowerInvariant()
+            "{0}  {1}" -f $hash, $name
+          }
+          $sums = ($lines -join "`n") + "`n"
+          [IO.File]::WriteAllText((Join-Path $dist "SHA256SUMS.txt"), $sums, [Text.Encoding]::ASCII)
+
+      - name: Verificar estructura y checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dist = (Resolve-Path -LiteralPath "dist").Path
+          $expectedDist = @("SHA256SUMS.txt", "latest.json", "spotlite-cli.exe", "spotlite-windows-x64.zip", "spotlite.exe") | Sort-Object
+          $actualDist = @(Get-ChildItem -LiteralPath $dist -File | Select-Object -ExpandProperty Name | Sort-Object)
+          if ($actualDist.Count -ne $expectedDist.Count -or (Compare-Object -ReferenceObject $expectedDist -DifferenceObject $actualDist)) {
+            throw "Contenido inesperado en dist/: $($actualDist -join ', ')"
+          }
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = Join-Path $dist "spotlite-windows-x64.zip"
+          $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+          try {
+            $zipNames = @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object)
+          } finally {
+            $zip.Dispose()
+          }
+          $expectedZip = @(
+            "spotlite.exe",
+            "spotlite-cli.exe",
+            "install-release.ps1",
+            "uninstall.ps1",
+            "Instalar Spotlite.cmd",
+            "Desinstalar Spotlite.cmd",
+            "README.md",
+            "CHANGELOG.md",
+            "LICENSE",
+            "commands.example.txt"
+          ) | Sort-Object
+          if ($zipNames.Count -ne 10) {
+            throw "El ZIP debe contener exactamente 10 archivos y contiene $($zipNames.Count)"
+          }
+          if (Compare-Object -ReferenceObject $expectedZip -DifferenceObject $zipNames) {
+            throw "Contenido del ZIP inesperado: $($zipNames -join ', ')"
+          }
+
+          $sumsRaw = [IO.File]::ReadAllText((Join-Path $dist "SHA256SUMS.txt"), [Text.Encoding]::ASCII)
+          if ($sumsRaw -match "`r") {
+            throw "SHA256SUMS.txt contiene CR (se esperaba ASCII con LF)"
+          }
+          $sums = @{}
+          foreach ($line in ($sumsRaw -split "`n" | Where-Object { $_ -ne "" })) {
+            if ($line -notmatch '^([0-9a-f]{64})  (.+)$') {
+              throw "Linea invalida en SHA256SUMS.txt: $line"
+            }
+            $sums[$Matches[2]] = $Matches[1]
+          }
+          foreach ($name in @("spotlite-windows-x64.zip", "spotlite.exe", "spotlite-cli.exe", "latest.json")) {
+            if (-not $sums.ContainsKey($name)) {
+              throw "SHA256SUMS.txt no incluye $name"
+            }
+            $real = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $dist $name)).Hash.ToLowerInvariant()
+            if ($real -ne $sums[$name]) {
+              throw "Checksum no coincide para $name"
+            }
+          }
+          Write-Host "Estructura de dist/, ZIP y SHA256SUMS.txt verificados."
+
+      - name: Smoke ZIP e instalador
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $work = Join-Path $env:RUNNER_TEMP ("spotlite-smoke-" + [Guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          try {
+            $extract = Join-Path $work "pkg"
+            Expand-Archive -LiteralPath (Join-Path (Get-Location).Path "dist\spotlite-windows-x64.zip") -DestinationPath $extract -Force
+            $expected = @(
+              "spotlite.exe",
+              "spotlite-cli.exe",
+              "install-release.ps1",
+              "uninstall.ps1",
+              "Instalar Spotlite.cmd",
+              "Desinstalar Spotlite.cmd",
+              "README.md",
+              "CHANGELOG.md",
+              "LICENSE",
+              "commands.example.txt"
+            ) | Sort-Object
+            $actual = @(Get-ChildItem -LiteralPath $extract -File | Select-Object -ExpandProperty Name | Sort-Object)
+            if ($actual.Count -ne 10) {
+              throw "El ZIP descomprimido debe tener 10 archivos y tiene $($actual.Count)"
+            }
+            if (Compare-Object -ReferenceObject $expected -DifferenceObject $actual) {
+              throw "Contenido descomprimido inesperado: $($actual -join ', ')"
+            }
+
+            $fakeLocal = Join-Path $work "localappdata"
+            New-Item -ItemType Directory -Force -Path $fakeLocal | Out-Null
+            $oldLocal = $env:LOCALAPPDATA
+            $env:LOCALAPPDATA = $fakeLocal
+            try {
+              $global:LASTEXITCODE = 0
+              & (Join-Path $extract "install-release.ps1") -NoIndex -NoAutostart -NoLaunch -SourceDir $extract
+              if ($LASTEXITCODE -ne 0) {
+                throw "install-release.ps1 fallo (codigo $LASTEXITCODE)"
+              }
+              $installDir = Join-Path $fakeLocal "spotlite\bin"
+              $installedCli = Join-Path $installDir "spotlite-cli.exe"
+              $installedApp = Join-Path $installDir "spotlite.exe"
+              if (-not (Test-Path -LiteralPath $installedCli)) {
+                throw "No se instalo spotlite-cli.exe en $installedCli"
+              }
+              if (-not (Test-Path -LiteralPath $installedApp)) {
+                throw "No se instalo spotlite.exe en $installedApp"
+              }
+              $global:LASTEXITCODE = 0
+              $out = & $installedCli search --demo "spotlite"
+              if ($LASTEXITCODE -ne 0) {
+                throw "spotlite-cli instalado fallo (codigo $LASTEXITCODE)"
+              }
+              if ([string]::IsNullOrWhiteSpace(($out | Out-String))) {
+                throw "spotlite-cli instalado no produjo salida"
+              }
+              $global:LASTEXITCODE = 0
+              & (Join-Path $extract "uninstall.ps1") -SkipTask -InstallDir $installDir
+              if ($LASTEXITCODE -ne 0) {
+                throw "uninstall.ps1 fallo (codigo $LASTEXITCODE)"
+              }
+              if (Test-Path -LiteralPath $installDir) {
+                throw "uninstall.ps1 no elimino $installDir"
+              }
+            } finally {
+              $env:LOCALAPPDATA = $oldLocal
+            }
+            Write-Host "Smoke de ZIP, instalacion, CLI y desinstalacion OK."
+          } finally {
+            Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Smoke latest.json
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $utf8 = [Text.UTF8Encoding]::new($false)
+          $jsonPath = (Resolve-Path -LiteralPath "dist\latest.json").Path
+          $bytes = [IO.File]::ReadAllBytes($jsonPath)
+          if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+            throw "latest.json tiene BOM (se esperaba UTF-8 sin BOM)"
+          }
+          $raw = [IO.File]::ReadAllText($jsonPath, $utf8)
+          $latest = $raw | ConvertFrom-Json
+          if ($latest.version -ne $env:VERSION) {
+            throw "latest.json version '$($latest.version)' no coincide con '$env:VERSION'"
+          }
+          if ($latest.tag -ne $env:GITHUB_REF_NAME) {
+            throw "latest.json tag '$($latest.tag)' no coincide con '$env:GITHUB_REF_NAME'"
+          }
+          if ([string]::IsNullOrWhiteSpace($latest.notes)) {
+            throw "latest.json notes esta vacio"
+          }
+          if ($latest.notes.StartsWith("`r`n") -or $latest.notes.StartsWith("`n") -or $latest.notes.StartsWith("`r")) {
+            throw "latest.json notes empieza con salto de linea"
+          }
+          if ($latest.notes.IndexOf([char]0x00C3) -ge 0) {
+            throw "latest.json notes contiene mojibake (caracter 0x00C3)"
+          }
+          $map = [ordered]@{
+            exe = "spotlite.exe"
+            cli = "spotlite-cli.exe"
+            zip = "spotlite-windows-x64.zip"
+          }
+          foreach ($key in $map.Keys) {
+            $name = $map[$key]
+            $asset = $latest.assets.$key
+            if (-not $asset) {
+              throw "latest.json no tiene assets.$key"
+            }
+            if (-not $asset.sha256) {
+              throw "latest.json assets.$key no tiene sha256"
+            }
+            if ($asset.url -ne "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/$name") {
+              throw "latest.json assets.$key.url inesperada: $($asset.url)"
+            }
+            $real = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path "dist" $name)).Hash.ToLowerInvariant()
+            if ($asset.sha256 -ne $real) {
+              throw "Sha256 de $name en latest.json no coincide con dist/$name"
+            }
+          }
+          Write-Host "Smoke de latest.json OK."
+
+      - name: Subir artefactos de release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+      - name: Subir notas de release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    # Unico punto con contents: write. No hace checkout ni ejecuta codigo del repo.
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Descargar dist
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Descargar notas de release
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-notes
+          path: .
+
+      - name: Publicar GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = $env:GITHUB_REF_NAME
+          if ([string]::IsNullOrWhiteSpace($env:GITHUB_REPOSITORY)) {
+            throw "GITHUB_REPOSITORY esta vacio; no se puede publicar la release."
+          }
+          if (-not (Test-Path -LiteralPath "release-notes.md")) {
+            throw "Falta release-notes.md descargado"
+          }
+          $files = @(
+            "dist/spotlite-windows-x64.zip",
+            "dist/spotlite.exe",
+            "dist/spotlite-cli.exe",
+            "dist/latest.json",
+            "dist/SHA256SUMS.txt"
+          )
+          foreach ($file in $files) {
+            if (-not (Test-Path -LiteralPath $file)) {
+              throw "Falta archivo descargado: $file"
+            }
+          }
+          $global:LASTEXITCODE = 0
+          gh release create $tag @files --repo "$env:GITHUB_REPOSITORY" --title "Spotlite $tag" --notes-file release-notes.md --verify-tag --latest
+          if ($LASTEXITCODE -ne 0) {
+            throw "gh release create fallo (codigo $LASTEXITCODE)"
+          }

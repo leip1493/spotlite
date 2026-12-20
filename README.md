@@ -2,9 +2,38 @@
 
 Overlay de búsqueda instantánea estilo Spotlight (macOS) escrito en Rust puro, sin WebView ni dependencias de terceros como Everything/PowerToys/Windows Search. Índice en memoria muy liviano, walker NTFS paralelo, snapshot binario compacto, ranking aprendido (frecency + afinidad query→resultado), apps de Windows (accesos `.lnk` + UWP) y capa privilegiada USN/MFT en preparación.
 
+- **Descargas**: [`Releases`](https://github.com/leip1493/spotlite/releases/latest) · **Cambios**: [`CHANGELOG.md`](CHANGELOG.md)
 - **Workspace**: `spotlite/` (Cargo workspace, edition 2024, target `x86_64-pc-windows-msvc`).
 - **Estado y ledger de slices**: ver [`PLAN.md`](PLAN.md) (fuente de verdad de qué está cerrado, mediciones y pendientes).
-## Quickstart
+
+## Descargar e instalar (Windows, sin Rust)
+
+Requisitos: **Windows 10+ x64**. No hace falta Rust ni Visual Studio para usar los binarios publicados en Releases.
+
+### Opción A — instalador recomendado
+
+1. Descarga `spotlite-windows-x64.zip` desde [`Releases`](https://github.com/leip1493/spotlite/releases/latest) y descomprímelo en una carpeta.
+2. Ejecuta **`Instalar Spotlite.cmd`** (doble clic). El instalador:
+   - copia `spotlite.exe` y `spotlite-cli.exe` a `%LOCALAPPDATA%\spotlite\bin`;
+   - indexa `%USERPROFILE%\Documents` + apps del sistema (`.lnk` y UWP) en `%LOCALAPPDATA%\spotlite\index\default.bin`;
+   - registra la tarea programada `Spotlite` para iniciar sesión;
+   - abre Spotlite en la bandeja. Presiona **`Alt+Space`** (o `Ctrl+Shift+Space` si está ocupado).
+3. Para elegir otra carpeta o evitar autostart/indexado, usa PowerShell:
+   ```powershell
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install-release.ps1 -Roots "D:\MisDocumentos"
+   # opciones: -NoIndex  -NoAutostart  -NoLaunch  -InstallDir "C:\ruta"
+   ```
+4. Para desinstalar: doble clic en `Desinstalar Spotlite.cmd`, o
+   `powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -PurgeData` (este último borra solo datos conocidos de Spotlite: snapshot/índice, updates, frecency, exclusiones, recetas, log, novedades/errores y backups de exclusiones; elimina cada carpeta únicamente si queda vacía y conserva archivos ajenos).
+   `uninstall.ps1` elimina **solo** los archivos propios de Spotlite (`spotlite.exe`, `spotlite-cli.exe`, `uninstall.ps1`, `Desinstalar Spotlite.cmd`, backups/temporales `.bak`/`.new`); la carpeta solo se borra si queda completamente vacía (si hay archivos ajenos los conserva y avisa). Si no puede detener procesos o borrar archivos/tarea, termina con código distinto de 0.
+
+> **SmartScreen**: los binarios no están firmados con Authenticode; Windows puede mostrar “Windows protegió tu PC” la primera vez. Si prefieres, compila desde fuente con la sección siguiente. Verifica el ZIP con `SHA256SUMS.txt`: `Get-FileHash .\spotlite-windows-x64.zip -Algorithm SHA256`.
+
+### Opción B — ejecutable portable
+
+Descarga `spotlite.exe` directo desde Releases y ejecútalo: no requiere instalación ni consola. En el primer arranque abre **Ajustes → Reindexar ahora** para crear el índice inicial con `%USERPROFILE%\Documents` (o usa `spotlite-cli.exe index <carpeta> --with-apps`). La configuración, el snapshot, el log y las recetas viven en `%LOCALAPPDATA%\spotlite`.
+
+### Opción C — compilar desde fuente
 
 Requisitos: Rust estable con toolchain MSVC (`rustc 1.100` probado), Windows 10+ x64.
 
@@ -21,23 +50,28 @@ cargo build --release -p spotlite-cli -p spotlite-app
 .\target\release\spotlite.exe
 ```
 
-Instalación completa (compila, copia binarios a `%LOCALAPPDATA%\spotlite\bin`, indexa y registra tarea de inicio automático):
+Instalación para desarrollo (compila release, copia binarios a `%LOCALAPPDATA%\spotlite\bin`, indexa y registra autostart):
 
 ```powershell
-.\scripts\install.ps1 -Roots "C:\Users\User\Documents"   # -NoAutostart / -NoIndex opcionales
-.\scripts\uninstall.ps1 -PurgeData
+powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1 -Roots "C:\Users\User\Documents"   # -NoAutostart / -NoIndex opcionales
+powershell -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1 -PurgeData
 ```
 
 ## Uso
 
 ### Overlay (`spotlite`)
 
-- Hotkey global: **Alt+Space** (si está tomado, cae a **Ctrl+Shift+Space**; se informa en la consola/footer).
-- Teclado: `↑` `↓` navegar · `Enter` abrir · `Ctrl+Shift+Enter` revelar en Explorer · `Ctrl+C` copiar path · `Esc` limpia la query o esconde · click en una fila abre.
-- Bandeja (tray): Mostrar/ocultar, Salir.
+- Hotkey global: **Alt+Space** (si está tomado, cae a **Ctrl+Shift+Space**; se informa en el footer y en `spotlite.log`).
+- Teclado:
+  - `↑` `↓` navegar · `Enter` abrir (en una carpeta entra a modo Carpetas) · `Esc` limpiar query / cerrar panel / esconder.
+  - `Tab` alterna **Buscar ⇄ Carpetas**; con una carpeta seleccionada en Buscar, entra a esa carpeta.
+  - En modo **Carpetas**: `→` entra al folder seleccionado o va a la ruta pegada, `←` vuelve atrás con historial, `↑↓` seleccionan; con filtro escrito `←/→` mueven el caret.
+  - `Ctrl+Shift+Enter` revelar en Explorer · `Ctrl+C` copiar path · clic en una fila abre.
+  - **Acciones**: botón `Acciones` en el footer (palette filtrable sobre la fila seleccionada; `↑↓` elige, `Enter` ejecuta, `Esc` cierra).
+- Bandeja (tray): Mostrar/ocultar, Salir. Instancia única: una segunda instancia sale sin abrir ventana.
 - Argumentos: `--snapshot <path>` (default `%LOCALAPPDATA%\spotlite\index\default.bin`), `--frecency <path>` (default `%LOCALAPPDATA%\spotlite\frecency.bin`), `--exclusions <path>` (default `%LOCALAPPDATA%\spotlite\exclusions.json`), `--selftest` (abre la ventana real, renderiza, verifica el framebuffer y sale con 0).
-- Filtros: botón **Filtros** en el pie → panel con checkboxes `build`/`deps`/`temp`/`bins` y botón **Reindexar ahora** (reconstruye en segundo plano con las reglas nuevas + apps y reemplaza el índice en caliente).
-- Al abrir un resultado registra lanzamiento + afinidad query→resultado y persiste `frecency.bin` (escritura atómica best-effort).
+- Paneles del footer: **Filtros** (checkboxes `build`/`deps`/`temp`/`bins` + **Reindexar ahora**), **Vista previa** (toggle), **Ajustes** (vista previa, atajo global actual, carpetas indexadas, versión, **Buscar actualizaciones** y **Reindexar ahora** para crear el índice inicial), **Acciones**.
+- Las categorías con cambios sin reindexar muestran `•`; `Esc` cierra el panel. Al abrir un resultado se registra lanzamiento + afinidad query→resultado y se persiste `frecency.bin` (escritura atómica best-effort, podada a 2000 claves × 16 afinidades).
 
 ### CLI (`spotlite-cli`)
 
@@ -121,7 +155,7 @@ Flujo recomendado:
 - **Snapshot chico para la UI**: `cargo ui -- --snapshot C:\ruta\fixture.bin --frecency C:\ruta\f.bin --exclusions C:\ruta\e.json` evita cargar 138k entradas en cada reinicio.
 - **Hotkey**: si `dist\spotlite.exe` está corriendo, la instancia de desarrollo no registra Alt+Space y cae a Ctrl+Shift+Space (se ve en el log/footer). Cierra la de dist o usa el fallback.
 - **Release solo al cerrar el cambio**: `cargo build --release -p spotlite-app -p spotlite-cli` y `cp -f target/release/spotlite.exe target/release/spotlite-cli.exe dist/`. Casi todo el tiempo de release es LTO/codegen-units del perfil, no el código de la app.
-- **Prueba real sin LTO (`dev-opt`)**: `[profile.dev-opt]` en el `Cargo.toml` raíz (`inherits = "release"`, `opt-level = 2`, `lto = false`, `codegen-units = 16`, incremental). Atajos `cargo ui-opt` y `cargo cli-opt` en `.cargo/config.toml`. La primera compilación compila todas las dependencias (4m24s; tras cambios de perfil puede requerir recompilarlas); después el binario queda en `target/dev-opt/` y un rebuild incremental de la app tarda ~10–20 s. Medido con `C.bin` (1.70M) tras VS20: arranque **2.62 s**, WS **639.6 MB**, carga de índice ~1.2–1.5 s; búsqueda release 200k p50 **4.94 ms** / p95 **14.69 ms**; release `spotlite.exe` **10.6 MiB** (`panic="abort"` + LTO), `spotlite-cli.exe` **0.71 MB**.
+- **Prueba real sin LTO (`dev-opt`)**: `[profile.dev-opt]` en el `Cargo.toml` raíz (`inherits = "release"`, `opt-level = 2`, `lto = false`, `codegen-units = 16`, incremental). Atajos `cargo ui-opt` y `cargo cli-opt` en `.cargo/config.toml`. La primera compilación compila todas las dependencias (4m24s; tras cambios de perfil puede requerir recompilarlas); después el binario queda en `target/dev-opt/` y un rebuild incremental de la app tarda ~10–20 s. Medido con `C.bin` (1.70M) tras VS20: arranque **2.62 s**, WS **639.6 MB**, carga de índice ~1.2–1.5 s; búsqueda release 200k p50 **4.94 ms** / p95 **14.69 ms**; release `spotlite.exe` **10.8 MiB** (`panic="abort"` + LTO), `spotlite-cli.exe` **0.71 MB**.
 
 ## Acciones deterministas (MVP agéntico, sin LLM)
 
@@ -131,6 +165,27 @@ Flujo recomendado:
 - **Lenguaje natural determinista** en modo Buscar: `facturas pdf de itti de este año` → `kind:pdf fecha:2026 facturas itti`; `fotos y videos de ayer`, `recibos del año pasado`, `archivos grandes de hoy`, `últimos 7 días`, verbo inicial (`buscar`/`mostrame`/`dame`…) y palabras vacías se descartan solo si hubo reescritura. El footer muestra `Interpretado como: …` cuando cambia la query. Las queries literales sin disparadores (`carta de poder`) quedan intactas.
 
 Mock HTML de UI (referencia visual, ya portada a egui en VS16): `ui-preview/spotlite.html` — overlay 680×400 interactivo con modo **Buscar ⇄ Carpetas** (pestañas en la fila de búsqueda + `Tab`), breadcrumb clickeable, navegación con `Enter`/`Backspace`, ruta directa escrita/pegada, filtro local, panel de filtros, arrastre y atajos; datos de ejemplo (fixture).
+
+## Actualizaciones
+
+- La app consulta `https://github.com/leip1493/spotlite/releases/latest/download/latest.json` (asset `latest.json` del último release) y compara SemVer contra la versión compilada. En release se comprueba una vez al arrancar; en **Ajustes → Buscar actualizaciones** se puede consultar manualmente.
+- Si hay una versión nueva, se abre una ventana modal con el changelog (**“Qué cambió y mejoras”**) y los botones **Actualizar ahora** / **Más tarde** / **Ver en GitHub**. Las notas se truncan de forma determinista si superan 400 líneas o 16 384 caracteres, con aviso al pie.
+- **Actualizar ahora** descarga `spotlite.exe` y `spotlite-cli.exe` **en streaming** desde el release (sin acumular los binarios en RAM), verifica el **SHA-256** contra `latest.json`, escribe staging + `pending_update.json` y lanza el binario nuevo en modo `--apply-update`. El helper espera al proceso anterior, **re-verifica ambos SHA-256** (anti-TOCTOU), reemplaza los binarios con backups `.bak` y **rollback transaccional** si falla el reemplazo o el relanzamiento, y solo entonces reinicia. Si falla la descarga/checksum se borra el staging; si falla la aplicación se escribe `update_error.txt` y se muestra al arrancar.
+- Al volver a abrir, la versión nueva muestra una vez la ventana con las novedades (`whats_new.txt` en `%LOCALAPPDATA%\spotlite`); el archivo se consume al arrancar para no repetirlo por cierre con Alt+F4/tray.
+- La descarga usa **WinHTTP** (TLS del sistema, sin dependencias HTTP extra), con proxy automático, timeouts por fase y deadline total (30 s manifiesto, 180 s por binario), **redirecciones manuales** (máx. 5) y allowlist estricta de hosts HTTPS: `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`. Conserva snapshot, frecency, exclusiones, recetas y log; además reenvía explícitamente `--snapshot`, `--frecency` y `--exclusions` si se pasaron por CLI.
+- Variables: `SPOTLITE_NO_UPDATE_CHECK=1` desactiva el chequeo de arranque; `SPOTLITE_SELFTEST_UPDATE=1` muestra el diálogo de ejemplo en `--selftest`; ambas exigen exactamente `=1`. `SPOTLITE_UPDATE_URL` **solo funciona en builds debug** (`cfg(debug_assertions)`) para apuntar a otro manifiesto; en release siempre se usa la URL oficial.
+- **Firma (honestidad técnica)**: los binarios no tienen Authenticode ni el manifiesto tiene firma asimétrica Ed25519/minisign todavía. La frontera de confianza actual es el repositorio/CI de GitHub + TLS; el SHA-256 protege integridad de transporte y TOCTOU, **no** contra un compromiso del repositorio o del CI. La firma Authenticode/Ed25519 con clave offline queda como paso manual pendiente del mantenedor.
+
+## Solución de problemas
+
+- **No aparece la ventana**: verifica que `Alt+Space` no lo esté usando otra app; el fallback es `Ctrl+Shift+Space`. Si ya hay otra instancia de Spotlite corriendo, la nueva sale sin abrir ventana.
+- **No encuentro archivos**: puede que no haya índice o que la carpeta no sea la correcta. Abre **Ajustes → Reindexar ahora** (si no hay snapshot usa `%USERPROFILE%\Documents`) o ejecuta `spotlite-cli.exe index <carpeta> --with-apps`.
+- **Logs**: revisa `%LOCALAPPDATA%\spotlite\spotlite.log` (rota a `.log.old` al superar 1 MiB). Ahí quedan errores de snapshot, exclusión inválida, recetas rechazadas, hotkey y pánicos.
+- **`exclusions.json` dañado**: Spotlite crea un backup `exclusions.json.corrupt.<nanos>.bak`, usa los valores por defecto y lo avisa en el log/footer.
+- **Receta rechazada**: los placeholders se expanden ya entrecomillados; no pongas comillas alrededor en la plantilla y evita valores con `%`, comillas o caracteres de control. Revisa el límite de 64 recetas / 256 KiB.
+- **La instalación de `install.ps1` falla por ExecutionPolicy**: usa `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 ...` o el instalador de release `Instalar Spotlite.cmd`.
+- **Desinstalar**: `Desinstalar Spotlite.cmd` quita la tarea programada y los binarios; `uninstall.ps1 -PurgeData` borra solo datos conocidos de Spotlite (índice/updates, frecency, exclusiones, recetas, log, novedades/errores y backups de exclusiones) y elimina cada carpeta únicamente si queda vacía, preservando archivos ajenos. `uninstall.ps1` solo borra archivos propios y devuelve error si no puede detener los procesos o eliminar archivos/tarea.
+- **Actualizador**: si “Buscar actualizaciones” falla, revisa conectividad a GitHub y `%LOCALAPPDATA%\spotlite\spotlite.log`; si se corta la descarga o el SHA-256 no coincide, se borra el staging y no se modifica nada. Si falla el reemplazo/relanzamiento, se restaura la versión anterior y el error se muestra al arrancar (`update_error.txt`); las notas de la última actualización se muestran una sola vez al abrir la versión nueva.
 
 ## Arquitectura
 
@@ -145,12 +200,13 @@ Mock HTML de UI (referencia visual, ya portada a egui en VS16): `ui-preview/spot
 | `spotlite-apps` | Enumeración de accesos `.lnk` (Start Menu usuario+todos, Escritorios, target vía COM) y apps UWP (`shell:AppsFolder`) | 13 |
 | `spotlite-usn` | Capa privilegiada NTFS: `enumerate_mft`, `read_journal`, parseo puro de `USN_RECORD` V2/V3 y `resolve_paths`; `AccessDenied` limpio sin admin | 39 (+3 elevados `#[ignore]`) |
 | `spotlite-config` | Exclusiones tildables: `Category` (`build`/`deps`/`temp`/`bins`), `ExclusionSettings` + `exclusions.json` atómico con backup de corruptos y límites (`load_or_default_checked`), `ExclusionRules` para walker/watcher | 23 |
-| `spotlite-app` | Bin `spotlite`: overlay eframe/egui 0.38 (renderer wgpu, ventana opaca frameless always-on-top 680×400, arrastrable desde banda superior/lupa/márgenes), hotkey global, tray, instancia única por mutex, log a archivo + panic hook, búsqueda async con worker único + debounce 90 ms + cancelación cooperativa, resultados paginados en lista virtualizada, acciones, frecency podada, panel de filtros con reindexado en caliente e indexado inicial desde Ajustes, **modos Buscar ⇄ Carpetas** (pills/Tab, breadcrumb clickeable, ruta directa, filtro local con operadores), **vista previa** con límites de imagen (texto, miniaturas, PDF/app/binario, hijos de carpeta) con toggle en footer, metadata real en filas, recientes al abrir vacío, calculadora, panel Ajustes, **Acciones deterministas** (palette con confirmación, papelera, terminal, copiar, recetas `commands.txt` seguras con límites), **NL determinista**, `--selftest` con verificación de framebuffer | 91 |
+| `spotlite-app` | Bin `spotlite`: overlay eframe/egui 0.38 (renderer wgpu, ventana opaca frameless always-on-top 680×400, arrastrable desde banda superior/lupa/márgenes), hotkey global, tray, instancia única por mutex, log a archivo + panic hook, búsqueda async con worker único + debounce 90 ms + cancelación cooperativa, resultados paginados en lista virtualizada, acciones, frecency podada, panel de filtros con reindexado en caliente e indexado inicial desde Ajustes, **modos Buscar ⇄ Carpetas** (pills/Tab, breadcrumb clickeable, ruta directa, filtro local con operadores), **vista previa** con límites de imagen (texto, miniaturas, PDF/app/binario, hijos de carpeta) con toggle en footer, metadata real en filas, recientes al abrir vacío, calculadora, panel Ajustes, **Acciones deterministas** (palette con confirmación, papelera, terminal, copiar, recetas `commands.txt` seguras con límites), **NL determinista**, **actualizador** (WinHTTP streaming + validación de redirects + helper `--apply-update` transaccional con rollback + ventana modal de changelog/novedades), `--selftest` con verificación de framebuffer | 121 (+2 red `#[ignore]`) |
+| `spotlite-update` | Dominio puro del actualizador: allowlist estricta de hosts HTTPS, `validate_update_url`, `parse_manifest`, SemVer, `Sha256` incremental sin `Vec`, límites/truncado seguro de `notes`; sin Win32 ni red | 36 |
 | `spotlite-calc` | Evaluador aritmético puro seguro (`evaluate(&str) -> Option<CalcResult>`): + - * / ^, paréntesis, unario, formato 6 decimales; sin deps | 13 |
 | `spotlite-preview` | Lectura acotada para vista previa de texto (`preview_file(&Path, max_bytes) -> FilePreview`): tope bytes/líneas, NUL→Binary, CRLF, UTF-8 lossy; sin deps | 9 |
 | `spotlite-cli` | Bin `spotlite-cli`: fachada e2e de index/search/watch/exclusions | 25 |
 
-Total workspace: **401 tests verdes, 4 ignorados** (1 perf de índice + 3 de USN que requieren administrador).
+Total workspace: **467 tests verdes, 6 ignorados** (1 perf de índice + 2 de red del actualizador + 3 de USN que requieren administrador). Tests de scripts: **53 Pester** en `scripts/tests/Scripts.Tests.ps1`.
 
 ## Rendimiento medido
 
@@ -164,7 +220,9 @@ Release, i5-9400F (6 hilos), Windows 10 19045, índice real de `C:/Users/User/Do
 | `index spotlikes-windows --with-apps` | 15 753 entradas (527 apps: 240 `.lnk` + 287 UWP) en 806 ms | con exclusiones default: 633 entradas (527 apps incluidas; `target`/`node_modules` fuera) en 754 ms |
 | `index C:/Users/User/Documents` con exclusiones default | — | **137 896 entradas / 850 ms / 508 excluidos** vs. sin exclusiones 291 003 / 11.2 s |
 | Búsqueda sobre 138k entradas (release, 10 iters) | — | **2–13 ms mediana** con match por path (`ext:pdf luis` 2.1 ms; `spotify` 12.4 ms; antes, solo nombre: 3–5 ms) |
-| Búsqueda pura sobre 200k entradas (release, `#[ignore]`) | p50 ≈ 4 ms, p95 ≈ 32 ms (la cola es la query vacía) | |
+| Búsqueda pura sobre 200k entradas (release, `#[ignore]`) | p50 4.94 ms, p95 14.69 ms (p99 42.9 ms, max 82.2 ms) | 360 muestras |
+| App real con 1.70M entradas (`C.bin`, dev-opt) | arranque **2.62 s**, WS **639.6 MB** (base con 150 entradas: 166.6 MB) | medido en i5-9400F |
+| Release `spotlite.exe` / `spotlite-cli.exe` | **10.8 MiB** / 0.71 MiB | LTO + `strip` + `panic="abort"` |
 
 Reproducir perf de índice:
 
@@ -192,7 +250,9 @@ powershell -ExecutionPolicy Bypass -File .\crates\spotlite-usn\scripts\run-eleva
 
 ## Limitaciones conocidas / próximos pasos
 
-- **Smoke visual del overlay pendiente del usuario**: en el entorno de desarrollo las capturas de pantalla del SO (GDI `CopyFromScreen`, `PrintWindow`, captura del agente) devuelven blanco para ventanas aceleradas por GPU (GL/DX) tanto con glow como con wgpu, incluso con probes mínimos; la captura interna del framebuffer de egui sí muestra la UI correcta. Probar `spotlite.exe` + Alt+Space en escritorio real.
+- **Smoke real del overlay**: pendiente de prueba humana en escritorio real (`dist\spotlite.exe` + Alt+Space/foco/ocultar/mostrar/tray/papelera/recetas); el selftest interno y los tests cubren render, lógica y CLI, pero no el flujo de hotkey/tray en un escritorio real.
+- **Firma**: los binarios de release no tienen firma Authenticode ni VersionInfo embebida; SmartScreen puede advertir.
+- **RAM**: la app con 1.70M entradas ronda 640 MB de working set (base wgpu/egui ~167 MB); bajar el índice requiere refactorizar paths/mapas (arena de paths/streaming de decode).
 - **Índice vivo dentro del overlay**: la app carga el snapshot al arrancar; `watch` existe y está testeado en el CLI pero todavía no está conectado como hilo de fondo de la app (los cambios en disco se reflejan re-indexando o reiniciando la app).
 - **Un root por snapshot**: `index` toma una carpeta; multi-root/multi-volumen está pendiente (el snapshot guarda `meta.roots` para cuando se soporte).
 - **Sin iconos nativos por archivo** (se muestra un tile con inicial y color) y **sin Ctrl+Enter como admin** todavía.

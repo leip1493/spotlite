@@ -14,11 +14,20 @@ mod platform;
 mod preview;
 mod ranking;
 mod state;
+mod updater;
 mod view;
 
 fn main() {
     log::install_panic_hook();
-    let parsed = match args::parse_args(std::env::args().skip(1)) {
+    let raw: Vec<String> = std::env::args().skip(1).collect();
+    if raw.first().map(String::as_str) == Some(updater::APPLY_UPDATE_FLAG) {
+        if let Err(e) = updater::run_apply_update(&raw[1..]) {
+            log::line(&format!("apply-update falló: {e}"));
+            std::process::exit(1);
+        }
+        return;
+    }
+    let parsed = match args::parse_args(raw) {
         Ok(parsed) => parsed,
         Err(e) => {
             log::line(&format!("argumento inválido: {e}"));

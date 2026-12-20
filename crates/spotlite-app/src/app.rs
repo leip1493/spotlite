@@ -22,6 +22,7 @@ use spotlite_core::query::{Kind, kind_of, unix_to_yyyymmdd};
 use spotlite_frecency::Frecency;
 use spotlite_index::{Hit, Index, SearchCancel};
 use spotlite_store::SnapshotMeta;
+use spotlite_update::UpdateManifest;
 use spotlite_walk::WalkOptions;
 use tray_icon::menu::{Menu, MenuEvent, MenuEventHandler, MenuId, MenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -35,6 +36,7 @@ use crate::platform;
 use crate::preview::{self, PreviewData};
 use crate::ranking::rerank;
 use crate::state::AppState;
+use crate::updater::{self, UpdatePayload, WhatsNew};
 use crate::view;
 
 const WINDOW_W: f32 = 680.0;
@@ -227,6 +229,27 @@ enum ReindexMsg {
     Failed(String),
 }
 
+enum UpdateMsg {
+    Checked(Result<Option<UpdateManifest>, String>),
+    Downloaded(Result<UpdatePayload, String>),
+}
+
+#[derive(Debug, Clone)]
+enum UpdatePhase {
+    Idle,
+    Checking,
+    UpToDate(String),
+    Available(UpdateManifest),
+    Downloading,
+    Error(String),
+}
+
+#[derive(Debug, Clone)]
+enum UpdateDialog {
+    Available(UpdateManifest),
+    WhatsNew(WhatsNew),
+}
+
 struct TrayHandle {
     _tray: TrayIcon,
     show_id: MenuId,
@@ -354,7 +377,13 @@ struct SpotliteApp {
     reindex_tx: mpsc::Sender<ReindexMsg>,
     reindex_rx: mpsc::Receiver<ReindexMsg>,
     reindexing: bool,
-    _hotkey_manager: Option<GlobalHotKeyManager>,
+    update_phase: UpdatePhase,
+    update_dialog: Option<UpdateDialog>,
+    pending_update_dialog: Option<UpdateManifest>,
+    forward_args: Vec<String>,
+    update_tx: mpsc::Sender<UpdateMsg>,
+    update_rx: mpsc::Receiver<UpdateMsg>,
+    hotkey_manager: Option<GlobalHotKeyManager>,
     hotkey_ids: Vec<u32>,
     hotkey_label: Option<String>,
     pending_hotkeys: Arc<Mutex<Vec<u32>>>,
@@ -401,6 +430,7 @@ impl SpotliteApp {
         cc.egui_ctx.set_visuals(egui::Visuals::dark());
 
         let is_selftest = args.selftest;
+        let forward_args = forward_args_from_args(&args);
         let snapshot_path = args.snapshot.clone().unwrap_or_else(default_snapshot_path);
         let loaded = load_index(&args);
         let index = loaded.index;
@@ -455,6 +485,31 @@ impl SpotliteApp {
         let (search_tx, search_rx) = mpsc::channel::<SearchMsg>();
         let search_shared = Arc::new(SearchShared::new());
         let (reindex_tx, reindex_rx) = mpsc::channel::<ReindexMsg>();
+        let (update_tx, update_rx) = mpsc::channel::<UpdateMsg>();
+        let (update_phase, update_dialog) = if is_selftest {
+            // El selftest no lee ni borra whats_new/update_error ni limpia updates/.
+            selftest_update_state(env_flag_enabled("SPOTLITE_SELFTEST_UPDATE"))
+        } else {
+            if let Some(message) = updater::read_and_clear_update_error() {
+                crate::app_log!("spotlite: error de actualización previo: {message}");
+                if startup_error.is_none() {
+                    startup_error = Some(format!("Error al actualizar: {message}"));
+                }
+            }
+            let mut dialog = None;
+            if let Some(whats_new) = updater::read_pending_whats_new() {
+                // Se consume una sola vez: cerrar con Alt+F4/tray no lo repite.
+                updater::clear_pending_whats_new();
+                if whats_new.version == updater::CURRENT_VERSION {
+                    dialog = Some(UpdateDialog::WhatsNew(whats_new));
+                }
+            }
+            let removed = updater::cleanup_stale_updates();
+            if removed > 0 {
+                crate::app_log!("spotlite: {removed} staging(s) viejo(s) de updates/ limpiados");
+            }
+            (UpdatePhase::Idle, dialog)
+        };
 
         let pending_hotkeys: Arc<Mutex<Vec<u32>>> = Arc::new(Mutex::new(Vec::new()));
         {
@@ -498,14 +553,20 @@ impl SpotliteApp {
             // Hook de diagnóstico: `SPOTLITE_SELFTEST_FILTERS=1` + `--selftest`
             // abre el panel de filtros antes de la captura interna para poder
             // verificar por píxeles que el panel se dibuja.
-            show_filters: is_selftest && std::env::var_os("SPOTLITE_SELFTEST_FILTERS").is_some(),
+            show_filters: is_selftest && env_flag_enabled("SPOTLITE_SELFTEST_FILTERS"),
             exclusions,
             exclusions_path,
             filters_dirty: false,
             reindex_tx,
             reindex_rx,
             reindexing: false,
-            _hotkey_manager: hotkey_manager,
+            update_phase,
+            update_dialog,
+            pending_update_dialog: None,
+            forward_args,
+            update_tx,
+            update_rx,
+            hotkey_manager,
             hotkey_ids,
             hotkey_label,
             pending_hotkeys,
@@ -565,6 +626,8 @@ impl SpotliteApp {
             let generation = app.state.generation();
             let query = app.query_input.clone();
             app.spawn_search(generation, query, INITIAL_RESULTS, false, false);
+        } else if cfg!(not(debug_assertions)) && !env_flag_enabled("SPOTLITE_NO_UPDATE_CHECK") {
+            app.spawn_update_check();
         }
         app
     }
@@ -1267,6 +1330,67 @@ impl SpotliteApp {
         }
     }
 
+    /// Consulta `latest.json` de GitHub Releases en un hilo de fondo.
+    fn spawn_update_check(&mut self) {
+        if matches!(
+            self.update_phase,
+            UpdatePhase::Checking | UpdatePhase::Downloading
+        ) {
+            return;
+        }
+        self.update_phase = UpdatePhase::Checking;
+        let tx = self.update_tx.clone();
+        let ctx = self.ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("spotlite-update-check".into())
+            .spawn(move || {
+                let result = updater::check_for_update();
+                let _ = tx.send(UpdateMsg::Checked(result));
+                ctx.request_repaint();
+            });
+        if let Err(e) = spawned {
+            self.update_phase = UpdatePhase::Error(format!("No se pudo iniciar la búsqueda: {e}"));
+        }
+    }
+
+    /// Descarga en streaming, verifica SHA-256 y aplica la actualización en un hilo de fondo.
+    fn spawn_update_download(&mut self, manifest: UpdateManifest) {
+        if matches!(
+            self.update_phase,
+            UpdatePhase::Checking | UpdatePhase::Downloading
+        ) {
+            return;
+        }
+        self.set_status(format!("Descargando actualización v{}…", manifest.version));
+        self.update_phase = UpdatePhase::Downloading;
+        let tx = self.update_tx.clone();
+        let ctx = self.ctx.clone();
+        let forward_args = self.forward_args.clone();
+        let spawned = std::thread::Builder::new()
+            .name("spotlite-update-download".into())
+            .spawn(move || {
+                let result = updater::download_update(&manifest, &forward_args);
+                let _ = tx.send(UpdateMsg::Downloaded(result));
+                ctx.request_repaint();
+            });
+        if let Err(e) = spawned {
+            let message = format!("No se pudo iniciar la descarga: {e}");
+            self.set_status(format!("Error al actualizar: {message}"));
+            self.update_phase = UpdatePhase::Error(message);
+        }
+    }
+
+    fn dismiss_update_dialog(&mut self) {
+        let was_whats_new = matches!(self.update_dialog, Some(UpdateDialog::WhatsNew(_)));
+        if was_whats_new {
+            updater::clear_pending_whats_new();
+        }
+        let (dialog, pending) =
+            dialog_after_dismiss(was_whats_new, self.pending_update_dialog.take());
+        self.update_dialog = dialog;
+        self.pending_update_dialog = pending;
+    }
+
     /// Registra apertura + elección para el ranking aprendido y persiste el
     /// estado de forma atómica (best-effort: un fallo solo se loguea).
     fn record_open(&self, path: &str, query: &str) {
@@ -1318,6 +1442,22 @@ impl SpotliteApp {
     }
 
     fn handle_keys(&mut self, ctx: &egui::Context) {
+        if self.update_dialog.is_some() {
+            let escape = ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+            // Descarta texto y atajos globales, pero deja pasar navegación
+            // inocua (Tab/Enter/flechas/etc.) para el modal.
+            ctx.input_mut(|input| {
+                input.events.retain(|event| match event {
+                    egui::Event::Text(_) => false,
+                    egui::Event::Key { key, .. } => modal_key_can_pass(key),
+                    _ => true,
+                });
+            });
+            if escape {
+                self.dismiss_update_dialog();
+            }
+            return;
+        }
         let panels_open = self.show_filters || self.show_settings || self.show_actions;
         let folder_arrows =
             self.mode == Mode::Folder && self.query_input.is_empty() && !panels_open;
@@ -1667,7 +1807,13 @@ impl SpotliteApp {
             }
             self.scroll_to_selected = true;
         }
-        if !output.response.has_focus() && !self.show_filters && !self.show_settings {
+        if !output.response.has_focus()
+            && should_refocus_search(
+                self.show_filters,
+                self.show_settings,
+                self.update_dialog.is_some(),
+            )
+        {
             output.response.request_focus();
         }
         row_rect
@@ -2303,9 +2449,13 @@ impl SpotliteApp {
     }
 
     fn draw_settings_panel(&mut self, ui: &mut egui::Ui, panel_rect: Rect) {
+        let mut want_check = false;
+        let mut want_dialog: Option<UpdateManifest> = None;
+        let mut want_download: Option<UpdateManifest> = None;
+        let phase_snapshot = self.update_phase.clone();
         ui.scope_builder(egui::UiBuilder::new().max_rect(panel_rect), |ui| {
             ui.set_clip_rect(panel_rect);
-            ui.spacing_mut().item_spacing = egui::vec2(8.0, 6.0);
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 5.0);
             ui.label(RichText::new("Ajustes").size(15.5).color(COL_TEXT));
             ui.horizontal(|ui| {
                 let mut preview = self.show_preview;
@@ -2340,13 +2490,80 @@ impl SpotliteApp {
                     .size(12.0)
                     .color(COL_TEXT_DIM),
             );
-            ui.label(
-                RichText::new(
-                    "Inicio automático y actualización en vivo (watcher): pendientes de cablear",
-                )
-                .size(11.0)
-                .color(COL_TEXT_DIM),
-            );
+            ui.separator();
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("Versión: v{}", updater::CURRENT_VERSION))
+                        .size(12.0)
+                        .color(COL_TEXT_DIM),
+                );
+                let busy = matches!(
+                    phase_snapshot,
+                    UpdatePhase::Checking | UpdatePhase::Downloading
+                );
+                let label = if matches!(phase_snapshot, UpdatePhase::Downloading) {
+                    "Actualizando…"
+                } else if matches!(phase_snapshot, UpdatePhase::Checking) {
+                    "Buscando…"
+                } else {
+                    "Buscar actualizaciones"
+                };
+                if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                    want_check = true;
+                }
+            });
+            match &phase_snapshot {
+                UpdatePhase::Idle => {
+                    ui.label(
+                        RichText::new("Actualizaciones desde GitHub Releases")
+                            .size(11.0)
+                            .color(COL_TEXT_DIM),
+                    );
+                }
+                UpdatePhase::Checking => {
+                    ui.label(
+                        RichText::new("Buscando actualizaciones…")
+                            .size(11.5)
+                            .color(COL_ACCENT),
+                    );
+                }
+                UpdatePhase::UpToDate(version) => {
+                    ui.label(
+                        RichText::new(format!("Al día (v{version})"))
+                            .size(11.5)
+                            .color(COL_TEXT_DIM),
+                    );
+                }
+                UpdatePhase::Available(manifest) => {
+                    ui.label(
+                        RichText::new(format!("Nueva versión v{} disponible", manifest.version))
+                            .size(12.0)
+                            .color(COL_ACCENT),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Ver cambios").clicked() {
+                            want_dialog = Some(manifest.clone());
+                        }
+                        if ui.button("Actualizar ahora").clicked() {
+                            want_download = Some(manifest.clone());
+                        }
+                    });
+                }
+                UpdatePhase::Downloading => {
+                    ui.label(
+                        RichText::new("Descargando y verificando…")
+                            .size(11.5)
+                            .color(COL_ACCENT),
+                    );
+                }
+                UpdatePhase::Error(error) => {
+                    ui.label(
+                        RichText::new(format!("Error: {}", truncate_chars(error, 64)))
+                            .size(11.0)
+                            .color(COL_TEXT_DIM),
+                    );
+                }
+            }
             ui.add_space(2.0);
             ui.horizontal(|ui| {
                 let label = if self.reindexing {
@@ -2365,6 +2582,98 @@ impl SpotliteApp {
                 }
             });
         });
+        if want_check {
+            self.spawn_update_check();
+        }
+        if let Some(manifest) = want_dialog {
+            self.update_dialog = Some(UpdateDialog::Available(manifest));
+        }
+        if let Some(manifest) = want_download {
+            self.spawn_update_download(manifest);
+        }
+    }
+
+    fn draw_update_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = self.update_dialog.clone() else {
+            return;
+        };
+        let mut keep_open = true;
+        let mut close_requested = false;
+        let mut start_update: Option<UpdateManifest> = None;
+        let (title, header, notes) = match &dialog {
+            UpdateDialog::Available(manifest) => (
+                format!("Nueva versión v{} disponible", manifest.version),
+                format!(
+                    "Versión actual: v{}  ·  Nueva: v{}",
+                    updater::CURRENT_VERSION,
+                    manifest.version
+                ),
+                manifest.notes.clone(),
+            ),
+            UpdateDialog::WhatsNew(whats_new) => (
+                format!("Spotlite se actualizó a v{}", whats_new.version),
+                "Qué cambió y qué mejoras trae esta versión".to_string(),
+                whats_new.notes.clone(),
+            ),
+        };
+        let is_available = matches!(dialog, UpdateDialog::Available(_));
+        let (display_notes, notes_truncated) = spotlite_update::truncate_notes_for_display(&notes);
+        egui::Window::new(title)
+            .open(&mut keep_open)
+            .collapsible(false)
+            .resizable(false)
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .fixed_size([560.0, 330.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new(header).size(12.0).color(COL_TEXT_DIM));
+                ui.separator();
+                ui.label(RichText::new("Qué cambió y mejoras").size(13.5).strong());
+                egui::ScrollArea::vertical()
+                    .max_height(185.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        draw_changelog_notes(ui, &display_notes);
+                        if notes_truncated {
+                            ui.add_space(4.0);
+                            ui.label(
+                                RichText::new(
+                                    "… (notas truncadas; abre 'Ver en GitHub' para leer el changelog completo)",
+                                )
+                                .size(10.5)
+                                .color(COL_TEXT_DIM),
+                            );
+                        }
+                    });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if is_available {
+                        if let UpdateDialog::Available(manifest) = &dialog
+                            && ui.button("Actualizar ahora").clicked()
+                        {
+                            start_update = Some(manifest.clone());
+                        }
+                        if ui.button("Más tarde").clicked() {
+                            close_requested = true;
+                        }
+                    } else if ui.button("Cerrar").clicked() {
+                        close_requested = true;
+                    }
+                    if ui.button("Ver en GitHub").clicked() {
+                        let _ = platform::open_path(
+                            "https://github.com/leip1493/spotlite/releases/latest",
+                        );
+                    }
+                });
+            });
+        if close_requested || !keep_open {
+            self.dismiss_update_dialog();
+            return;
+        }
+        if let Some(manifest) = start_update {
+            self.update_dialog = None;
+            self.spawn_update_download(manifest);
+        }
     }
 
     fn draw_actions_panel(&mut self, ui: &mut egui::Ui, body_rect: Rect) {
@@ -2892,11 +3201,66 @@ impl eframe::App for SpotliteApp {
             ctx.request_repaint();
         }
 
+        while let Ok(msg) = self.update_rx.try_recv() {
+            match msg {
+                UpdateMsg::Checked(Ok(Some(manifest))) => {
+                    crate::app_log!(
+                        "spotlite: actualización disponible v{} (actual v{})",
+                        manifest.version,
+                        updater::CURRENT_VERSION
+                    );
+                    let (dialog, pending) =
+                        dialog_after_check(self.update_dialog.as_ref(), manifest.clone());
+                    self.update_phase = UpdatePhase::Available(manifest);
+                    self.update_dialog = dialog;
+                    if let Some(manifest) = pending {
+                        self.pending_update_dialog = Some(manifest);
+                    }
+                }
+                UpdateMsg::Checked(Ok(None)) => {
+                    self.update_phase = UpdatePhase::UpToDate(updater::CURRENT_VERSION.to_string());
+                }
+                UpdateMsg::Checked(Err(e)) => {
+                    crate::app_log!("spotlite: no se pudo consultar actualizaciones: {e}");
+                    self.update_phase = UpdatePhase::Error(e);
+                }
+                UpdateMsg::Downloaded(Ok(payload)) => {
+                    crate::app_log!(
+                        "spotlite: actualización v{} descargada y verificada; reiniciando",
+                        payload.manifest.version
+                    );
+                    match updater::launch_apply_update(&payload, &self.forward_args) {
+                        Ok(()) => {
+                            // Cierre limpio: corren los Drop (tray, hotkey, mutex, log).
+                            self.update_dialog = None;
+                            self.tray = None;
+                            self.hotkey_manager = None;
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        Err(e) => {
+                            crate::app_log!("spotlite: no se pudo aplicar actualización: {e}");
+                            self.set_status(format!("Error al actualizar: {e}"));
+                            self.update_phase = UpdatePhase::Error(e);
+                        }
+                    }
+                }
+                UpdateMsg::Downloaded(Err(e)) => {
+                    crate::app_log!("spotlite: descarga de actualización falló: {e}");
+                    self.set_status(format!("Error al actualizar: {e}"));
+                    self.update_phase = UpdatePhase::Error(e);
+                }
+            }
+            ctx.request_repaint();
+        }
+
         if let Some((message, at)) = &self.status {
-            if at.elapsed() > status_ttl(message) {
+            let downloading = message.starts_with("Descargando actualización")
+                && matches!(self.update_phase, UpdatePhase::Downloading);
+            let ttl = status_ttl(message);
+            if !downloading && at.elapsed() >= ttl {
                 self.status = None;
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(100));
+            } else if !downloading {
+                ctx.request_repaint_after(ttl.saturating_sub(at.elapsed()));
             }
         }
     }
@@ -2909,6 +3273,10 @@ impl eframe::App for SpotliteApp {
         }
 
         self.handle_keys(&ctx);
+        if self.update_dialog.is_some() {
+            // Deshabilita la interacción del fondo mientras el modal está abierto.
+            ui.disable();
+        }
 
         let full = ui.max_rect();
         let panel = full.shrink(12.0);
@@ -3015,6 +3383,20 @@ impl eframe::App for SpotliteApp {
             self.draw_footer(ui, footer_rect);
         });
 
+        if self.update_dialog.is_some() {
+            let full = ui.max_rect();
+            egui::Area::new(egui::Id::unique("spotlite-update-backdrop"))
+                .order(egui::Order::Middle)
+                .fixed_pos(full.min)
+                .interactable(true)
+                .show(&ctx, |ui| {
+                    let (rect, _response) =
+                        ui.allocate_exact_size(full.size(), egui::Sense::click_and_drag());
+                    ui.painter()
+                        .rect_filled(rect, 0.0, egui::Color32::from_black_alpha(130));
+                });
+        }
+        self.draw_update_dialog(&ctx);
         self.tick_selftest(&ctx);
     }
 
@@ -3030,14 +3412,119 @@ fn take_pending<T>(shared: &Arc<Mutex<Vec<T>>>) -> Vec<T> {
     }
 }
 
+fn draw_changelog_notes(ui: &mut egui::Ui, notes: &str) {
+    for line in notes.lines() {
+        let trimmed = line.trim_end();
+        if trimmed.trim().is_empty() {
+            ui.add_space(4.0);
+        } else if let Some(heading) = trimmed.strip_prefix("### ") {
+            ui.label(RichText::new(heading).size(12.5).strong().color(COL_TEXT));
+        } else if let Some(heading) = trimmed.strip_prefix("## ") {
+            ui.label(RichText::new(heading).size(13.5).strong().color(COL_ACCENT));
+        } else if let Some(item) = trimmed.strip_prefix("- ") {
+            ui.add(egui::Label::new(RichText::new(format!("• {item}")).size(11.5)).wrap());
+        } else {
+            ui.add(egui::Label::new(RichText::new(trimmed).size(11.5)).wrap());
+        }
+    }
+}
+
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var_os(name).is_some_and(|value| value.to_str() == Some("1"))
+}
+
+/// La fila de búsqueda recupera foco salvo con paneles que la reemplazan o un
+/// modal abierto. En la palette de Acciones el mismo TextEdit es el filtro, por
+/// lo que `show_actions` no debe impedir el foco.
+fn should_refocus_search(
+    show_filters: bool,
+    show_settings: bool,
+    update_dialog_open: bool,
+) -> bool {
+    !show_filters && !show_settings && !update_dialog_open
+}
+
+fn modal_key_can_pass(key: &Key) -> bool {
+    matches!(
+        key,
+        Key::Tab
+            | Key::Enter
+            | Key::PageUp
+            | Key::PageDown
+            | Key::ArrowUp
+            | Key::ArrowDown
+            | Key::Home
+            | Key::End
+    )
+}
+
+/// Estado inicial de actualización en `--selftest`: nunca toca `whats_new.txt`,
+/// `update_error.txt` ni `updates/`; solo el manifiesto de ejemplo si se pide.
+fn selftest_update_state(enabled: bool) -> (UpdatePhase, Option<UpdateDialog>) {
+    if !enabled {
+        return (UpdatePhase::Idle, None);
+    }
+    let sample = updater::selftest_manifest();
+    (
+        UpdatePhase::Available(sample.clone()),
+        Some(UpdateDialog::Available(sample)),
+    )
+}
+
+fn forward_args_from_args(args: &Args) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(path) = &args.snapshot {
+        out.push("--snapshot".to_string());
+        out.push(path.to_string_lossy().into_owned());
+    }
+    if let Some(path) = &args.frecency {
+        out.push("--frecency".to_string());
+        out.push(path.to_string_lossy().into_owned());
+    }
+    if let Some(path) = &args.exclusions {
+        out.push("--exclusions".to_string());
+        out.push(path.to_string_lossy().into_owned());
+    }
+    out
+}
+
+fn dialog_after_check(
+    current: Option<&UpdateDialog>,
+    manifest: UpdateManifest,
+) -> (Option<UpdateDialog>, Option<UpdateManifest>) {
+    if matches!(current, Some(UpdateDialog::WhatsNew(_))) {
+        (current.cloned(), Some(manifest))
+    } else {
+        (Some(UpdateDialog::Available(manifest)), None)
+    }
+}
+
+fn dialog_after_dismiss(
+    was_whats_new: bool,
+    pending: Option<UpdateManifest>,
+) -> (Option<UpdateDialog>, Option<UpdateManifest>) {
+    if was_whats_new {
+        if let Some(manifest) = pending {
+            (Some(UpdateDialog::Available(manifest)), None)
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    }
+}
+
 /// El resumen del reindexado y sus errores quedan visibles más tiempo que los
 /// avisos efímeros de copiar/revelar.
 fn status_ttl(message: &str) -> Duration {
     if message.starts_with("Reindexado")
         || message.starts_with("Error al reindexar")
+        || message.starts_with("Error al actualizar")
         || message.starts_with("Sin índice")
     {
         Duration::from_secs(10)
+    } else if message.starts_with("Descargando actualización") {
+        Duration::from_secs(300)
     } else {
         Duration::from_secs(2)
     }
@@ -3762,6 +4249,113 @@ mod tests {
         let error = loaded.startup_error.expect("debe avisar en la UI");
         assert!(error.contains("Reindexar ahora"), "error visible: {error}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn env_flag_enabled_requires_exact_one() {
+        let name = format!(
+            "SPOTLITE_TEST_FLAG_{}_{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        );
+        // SAFETY: nombre único por test; se limpia al final.
+        unsafe { std::env::remove_var(&name) };
+        assert!(!env_flag_enabled(&name));
+        for (value, expected) in [("1", true), ("0", false), ("", false), ("true", false)] {
+            unsafe { std::env::set_var(&name, value) };
+            assert_eq!(env_flag_enabled(&name), expected, "valor {value:?}");
+        }
+        unsafe { std::env::remove_var(&name) };
+    }
+
+    #[test]
+    fn should_refocus_search_keeps_actions_palette_filter_focused() {
+        assert!(should_refocus_search(false, false, false));
+        assert!(!should_refocus_search(true, false, false));
+        assert!(!should_refocus_search(false, true, false));
+        assert!(!should_refocus_search(false, false, true));
+        assert!(
+            should_refocus_search(false, false, false),
+            "show_actions no bloquea el foco"
+        );
+    }
+
+    #[test]
+    fn modal_key_filter_passes_only_safe_navigation_keys() {
+        for key in [
+            Key::Tab,
+            Key::Enter,
+            Key::PageUp,
+            Key::PageDown,
+            Key::ArrowUp,
+            Key::ArrowDown,
+            Key::Home,
+            Key::End,
+        ] {
+            assert!(modal_key_can_pass(&key), "debe pasar {key:?}");
+        }
+        for key in [Key::A, Key::C, Key::Space, Key::Delete, Key::F4] {
+            assert!(!modal_key_can_pass(&key), "no debe pasar {key:?}");
+        }
+    }
+
+    #[test]
+    fn selftest_update_state_only_uses_sample_when_flag_enabled() {
+        let (phase, dialog) = selftest_update_state(false);
+        assert!(matches!(phase, UpdatePhase::Idle));
+        assert!(dialog.is_none());
+        let (phase, dialog) = selftest_update_state(true);
+        assert!(matches!(phase, UpdatePhase::Available(_)));
+        assert!(matches!(dialog, Some(UpdateDialog::Available(_))));
+    }
+
+    #[test]
+    fn forward_args_preserve_only_explicit_cli_paths() {
+        let args = Args {
+            snapshot: Some(PathBuf::from(r"C:\idx\s.bin")),
+            frecency: None,
+            exclusions: Some(PathBuf::from(r"C:\cfg\ex.json")),
+            selftest: false,
+        };
+        assert_eq!(
+            forward_args_from_args(&args),
+            vec![
+                "--snapshot".to_string(),
+                r"C:\idx\s.bin".to_string(),
+                "--exclusions".to_string(),
+                r"C:\cfg\ex.json".to_string()
+            ]
+        );
+        assert!(forward_args_from_args(&Args::default()).is_empty());
+    }
+
+    #[test]
+    fn whats_new_dialog_is_not_overwritten_by_available_update_until_dismissed() {
+        let whats_new = UpdateDialog::WhatsNew(updater::WhatsNew {
+            version: updater::CURRENT_VERSION.to_string(),
+            notes: "novedades".to_string(),
+        });
+        let manifest = updater::selftest_manifest();
+        let (dialog, pending) = dialog_after_check(Some(&whats_new), manifest.clone());
+        assert!(matches!(dialog, Some(UpdateDialog::WhatsNew(_))));
+        assert_eq!(pending, Some(manifest.clone()));
+        let (dialog, pending_after) = dialog_after_dismiss(true, pending);
+        assert!(matches!(dialog, Some(UpdateDialog::Available(_))));
+        assert!(pending_after.is_none());
+        assert!(dialog_after_dismiss(false, Some(manifest)).0.is_none());
+    }
+
+    #[test]
+    fn status_ttl_keeps_update_messages_visible_long_enough() {
+        assert_eq!(
+            status_ttl("Descargando actualización v0.2.0…"),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            status_ttl("Error al actualizar: red"),
+            Duration::from_secs(10)
+        );
+        assert_eq!(status_ttl("copiado"), Duration::from_secs(2));
     }
 
     #[test]

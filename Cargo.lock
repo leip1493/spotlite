@@ -2367,6 +2367,7 @@ dependencies = [
  "eframe",
  "global-hotkey",
  "image",
+ "serde_json",
  "spotlite-apps",
  "spotlite-calc",
  "spotlite-config",
@@ -2375,6 +2376,7 @@ dependencies = [
  "spotlite-index",
  "spotlite-preview",
  "spotlite-store",
+ "spotlite-update",
  "spotlite-walk",
  "tray-icon",
  "windows-sys 0.48.0",
@@ -2443,6 +2445,13 @@ name = "spotlite-store"
 version = "0.1.0"
 dependencies = [
  "spotlite-core",
+]
+
+[[package]]
+name = "spotlite-update"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]

@@ -11,15 +11,71 @@ permissions:
 jobs:
   checks:
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Toolchain Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
       - name: Formato
         run: cargo fmt --all -- --check
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
+
       - name: Tests
         run: cargo test --workspace
+
+      - name: Sintaxis de scripts PowerShell
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @(Get-ChildItem -Path scripts -Filter *.ps1 -Recurse -File | Sort-Object FullName)
+          if ($files.Count -eq 0) {
+            throw "No se encontraron scripts *.ps1 en scripts/"
+          }
+          $failed = $false
+          foreach ($file in $files) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors -and $errors.Count -gt 0) {
+              $failed = $true
+              foreach ($err in $errors) {
+                Write-Host "ERROR $($file.Name): $($err.Message) (linea $($err.Extent.StartLineNumber))"
+              }
+            } else {
+              Write-Host "OK $($file.Name)"
+            }
+          }
+          if ($failed) {
+            throw "Hay errores de sintaxis en scripts/*.ps1"
+          }
+
+      - name: Tests PowerShell (Pester)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $testsDir = "scripts/tests"
+          if (-not (Test-Path -LiteralPath $testsDir)) { Write-Host "No existe scripts/tests; se omite."; exit 0 }
+          $testFiles = @(Get-ChildItem -Path $testsDir -Filter *.Tests.ps1 -Recurse -File)
+          if ($testFiles.Count -eq 0) { Write-Host "Sin archivos *.Tests.ps1; se omite."; exit 0 }
+          if (-not (Get-Module -ListAvailable -Name Pester)) { throw "Pester no esta instalado en Windows PowerShell." }
+          Import-Module Pester -MinimumVersion 3.4
+          $global:LASTEXITCODE = 0
+          $res = Invoke-Pester -Script scripts/tests/Scripts.Tests.ps1 -PassThru
+          if ($null -eq $res -or $res.TotalCount -eq 0 -or $res.FailedCount -gt 0) {
+            throw "Pester fallo: total=$($res.TotalCount) failed=$($res.FailedCount)"
+          }
+          $global:LASTEXITCODE = 0
+          Write-Host "Pester OK: total=$($res.TotalCount) passed=$($res.PassedCount) failed=$($res.FailedCount)"
