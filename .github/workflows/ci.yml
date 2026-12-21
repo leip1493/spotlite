@@ -71,7 +71,8 @@ jobs:
           $testFiles = @(Get-ChildItem -Path $testsDir -Filter *.Tests.ps1 -Recurse -File)
           if ($testFiles.Count -eq 0) { Write-Host "Sin archivos *.Tests.ps1; se omite."; exit 0 }
           if (-not (Get-Module -ListAvailable -Name Pester)) { throw "Pester no esta instalado en Windows PowerShell." }
-          Import-Module Pester -MinimumVersion 3.4
+          Import-Module Pester -MinimumVersion 3.4 -MaximumVersion 3.99 -ErrorAction Stop
+          Write-Host "Usando Pester $((Get-Module Pester).Version)"
           $global:LASTEXITCODE = 0
           $res = Invoke-Pester -Script scripts/tests/Scripts.Tests.ps1 -PassThru
           if ($null -eq $res -or $res.TotalCount -eq 0 -or $res.FailedCount -gt 0) {
