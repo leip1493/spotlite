@@ -14,3 +14,6 @@ windows-sys = { version = "0.48", features = [
     "Win32_System_IO",
     "Win32_Security",
 ] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.48", features = ["Win32_System_Threading"] }
