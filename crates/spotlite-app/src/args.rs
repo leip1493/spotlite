@@ -93,7 +93,9 @@ where
 
 pub fn default_snapshot_path_from(local_app_data: Option<&Path>) -> PathBuf {
     match local_app_data {
-        Some(base) => base.join("spotlite").join("index").join("default.bin"),
+        Some(base) => spotlite_config::data_dir_from(base.to_str())
+            .join("index")
+            .join("default.bin"),
         None => PathBuf::from("spotlite-index").join("default.bin"),
     }
 }
@@ -105,7 +107,7 @@ pub fn default_snapshot_path() -> PathBuf {
 
 pub fn default_frecency_path_from(local_app_data: Option<&Path>) -> PathBuf {
     match local_app_data {
-        Some(base) => base.join("spotlite").join("frecency.bin"),
+        Some(base) => spotlite_config::data_dir_from(base.to_str()).join("frecency.bin"),
         None => PathBuf::from("spotlite-frecency.bin"),
     }
 }
@@ -117,7 +119,7 @@ pub fn default_frecency_path() -> PathBuf {
 
 pub fn default_exclusions_path_from(local_app_data: Option<&Path>) -> PathBuf {
     match local_app_data {
-        Some(base) => base.join("spotlite").join("exclusions.json"),
+        Some(base) => spotlite_config::data_dir_from(base.to_str()).join("exclusions.json"),
         None => PathBuf::from("spotlite-exclusions.json"),
     }
 }

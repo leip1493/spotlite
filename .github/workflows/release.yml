@@ -150,6 +150,25 @@ jobs:
             throw "release-body.md empieza con salto de linea"
           }
 
+      - name: Compilar lanzador SpotliteSetup.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($required in @("assets\spotlite.ico", "assets\spotlite.png", "scripts\uninstaller-wizard.ps1")) {
+            if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+              throw "Falta archivo requerido para el instalador: $required"
+            }
+          }
+          ./scripts/build-setup-exe.ps1 -OutPath target\release\SpotliteSetup.exe
+          if (-not (Test-Path -LiteralPath "target\release\SpotliteSetup.exe")) {
+            throw "No se genero target/release/SpotliteSetup.exe"
+          }
+          Add-Type -AssemblyName System.Drawing
+          foreach ($exe in @("target\release\SpotliteSetup.exe", "target\release\spotlite.exe")) {
+            $icon = [System.Drawing.Icon]::ExtractAssociatedIcon((Resolve-Path -LiteralPath $exe).Path)
+            if ($null -eq $icon) { throw "El ejecutable $exe no tiene icono asociado real" }
+          }
+
       - name: Empaquetar release y latest.json
         shell: pwsh
         env:
@@ -169,8 +188,12 @@ jobs:
           $zipEntries = @(
             @{ Src = "target\release\spotlite.exe"; Name = "spotlite.exe" },
             @{ Src = "target\release\spotlite-cli.exe"; Name = "spotlite-cli.exe" },
+            @{ Src = "target\release\SpotliteSetup.exe"; Name = "SpotliteSetup.exe" },
             @{ Src = "scripts\install-release.ps1"; Name = "install-release.ps1" },
+            @{ Src = "scripts\installer-wizard.ps1"; Name = "installer-wizard.ps1" },
+            @{ Src = "scripts\uninstaller-wizard.ps1"; Name = "uninstaller-wizard.ps1" },
             @{ Src = "scripts\uninstall.ps1"; Name = "uninstall.ps1" },
+            @{ Src = "assets\spotlite.png"; Name = "spotlite.png" },
             @{ Src = "scripts\Instalar Spotlite.cmd"; Name = "Instalar Spotlite.cmd" },
             @{ Src = "scripts\Desinstalar Spotlite.cmd"; Name = "Desinstalar Spotlite.cmd" },
             @{ Src = "README.md"; Name = "README.md" },
@@ -248,8 +271,12 @@ jobs:
           $expectedZip = @(
             "spotlite.exe",
             "spotlite-cli.exe",
+            "SpotliteSetup.exe",
             "install-release.ps1",
+            "installer-wizard.ps1",
+            "uninstaller-wizard.ps1",
             "uninstall.ps1",
+            "spotlite.png",
             "Instalar Spotlite.cmd",
             "Desinstalar Spotlite.cmd",
             "README.md",
@@ -257,8 +284,8 @@ jobs:
             "LICENSE",
             "commands.example.txt"
           ) | Sort-Object
-          if ($zipNames.Count -ne 10) {
-            throw "El ZIP debe contener exactamente 10 archivos y contiene $($zipNames.Count)"
+          if ($zipNames.Count -ne 14) {
+            throw "El ZIP debe contener exactamente 14 archivos y contiene $($zipNames.Count)"
           }
           if (Compare-Object -ReferenceObject $expectedZip -DifferenceObject $zipNames) {
             throw "Contenido del ZIP inesperado: $($zipNames -join ', ')"
@@ -298,8 +325,12 @@ jobs:
             $expected = @(
               "spotlite.exe",
               "spotlite-cli.exe",
+              "SpotliteSetup.exe",
               "install-release.ps1",
+              "installer-wizard.ps1",
+              "uninstaller-wizard.ps1",
               "uninstall.ps1",
+              "spotlite.png",
               "Instalar Spotlite.cmd",
               "Desinstalar Spotlite.cmd",
               "README.md",
@@ -308,8 +339,8 @@ jobs:
               "commands.example.txt"
             ) | Sort-Object
             $actual = @(Get-ChildItem -LiteralPath $extract -File | Select-Object -ExpandProperty Name | Sort-Object)
-            if ($actual.Count -ne 10) {
-              throw "El ZIP descomprimido debe tener 10 archivos y tiene $($actual.Count)"
+            if ($actual.Count -ne 14) {
+              throw "El ZIP descomprimido debe tener 14 archivos y tiene $($actual.Count)"
             }
             if (Compare-Object -ReferenceObject $expected -DifferenceObject $actual) {
               throw "Contenido descomprimido inesperado: $($actual -join ', ')"

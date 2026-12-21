@@ -69,10 +69,8 @@ struct PendingUpdate {
 
 /// Directorio de datos de usuario (`%LOCALAPPDATA%\spotlite`).
 pub fn data_dir() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("spotlite")
+    let local = std::env::var_os("LOCALAPPDATA");
+    spotlite_config::data_dir_from(local.as_deref().and_then(|s| s.to_str()))
 }
 
 fn updates_dir_in(data: &Path) -> PathBuf {

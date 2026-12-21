@@ -7,12 +7,13 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage:
   spotlite-cli search --demo <query>
-  spotlite-cli index <root> [--out <snapshot>] [--with-apps] [--exclusions <file>]
+  spotlite-cli index <root>... [--out <snapshot>] [--with-apps] [--exclusions <file>] [--progress]
   spotlite-cli search [--snapshot <snapshot>] [--limit <n>] <query...>
   spotlite-cli watch <root> [--snapshot <snapshot>] [--seconds <n>] [--exclusions <file>]
   spotlite-cli exclusions list [--exclusions <file>]
   spotlite-cli exclusions set <cat>=on|off ... [--exclusions <file>]";
 
+#[derive(Debug, PartialEq, Eq)]
 enum CliError {
     Usage,
     Runtime(String),
@@ -175,46 +176,122 @@ fn run_search(args: &[String]) -> Result<(), CliError> {
     Ok(())
 }
 
-fn run_index(args: &[String]) -> Result<(), CliError> {
-    let mut root: Option<String> = None;
-    let mut out: Option<String> = None;
-    let mut with_apps = false;
-    let mut exclusions: Option<String> = None;
+/// Argumentos ya validados del subcomando `index`.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct IndexArgs {
+    roots: Vec<String>,
+    out: Option<String>,
+    with_apps: bool,
+    exclusions: Option<String>,
+    progress: bool,
+}
+
+/// Parsea los argumentos de `index`. `--progress` es opcional y está apagado
+/// por defecto para conservar intacta la salida histórica.
+fn parse_index_args(args: &[String]) -> Result<IndexArgs, CliError> {
+    let mut parsed = IndexArgs::default();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--out" => {
                 i += 1;
-                out = Some(args.get(i).ok_or(CliError::Usage)?.clone());
+                parsed.out = Some(args.get(i).ok_or(CliError::Usage)?.clone());
             }
-            "--with-apps" => with_apps = true,
+            "--with-apps" => parsed.with_apps = true,
             "--exclusions" => {
                 i += 1;
-                exclusions = Some(args.get(i).ok_or(CliError::Usage)?.clone());
+                parsed.exclusions = Some(args.get(i).ok_or(CliError::Usage)?.clone());
             }
+            "--progress" => parsed.progress = true,
             other if other.starts_with("--") => return Err(CliError::Usage),
-            other => {
-                if root.is_some() {
-                    return Err(CliError::Usage);
-                }
-                root = Some(other.to_string());
-            }
+            other => parsed.roots.push(other.to_string()),
         }
         i += 1;
     }
-    let (Some(root), out) = (root, out) else {
+    if parsed.roots.is_empty() {
         return Err(CliError::Usage);
-    };
-    let out = out.unwrap_or_else(|| {
+    }
+    Ok(parsed)
+}
+
+fn run_index(args: &[String]) -> Result<(), CliError> {
+    let parsed = parse_index_args(args)?;
+    let out = parsed.out.unwrap_or_else(|| {
         index_cmd::default_snapshot_path(std::env::var("LOCALAPPDATA").ok().as_deref())
             .to_string_lossy()
             .into_owned()
     });
-    let exclusions_path = exclusions.unwrap_or_else(exclusions_cmd::default_path);
+    let exclusions_path = parsed
+        .exclusions
+        .unwrap_or_else(exclusions_cmd::default_path);
     let settings =
         spotlite_config::ExclusionSettings::load_or_default(std::path::Path::new(&exclusions_path));
-    let summary =
-        index_cmd::run_index(&root, &out, with_apps, &settings).map_err(CliError::Runtime)?;
+    let summary = if parsed.progress {
+        let sink = index_cmd::progress_sink(std::io::stdout());
+        index_cmd::run_index_with_progress(
+            &parsed.roots,
+            &out,
+            parsed.with_apps,
+            &settings,
+            Some(sink),
+        )
+        .map_err(CliError::Runtime)?
+    } else {
+        index_cmd::run_index(&parsed.roots, &out, parsed.with_apps, &settings)
+            .map_err(CliError::Runtime)?
+    };
     println!("{summary}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CliError, parse_index_args};
+
+    fn args(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn index_parsea_sin_progress_por_defecto() {
+        let parsed = parse_index_args(&args(&["C:\\docs", "--out", "snap.bin"])).expect("args");
+        assert!(
+            !parsed.progress,
+            "--progress debe estar apagado por defecto"
+        );
+        assert_eq!(parsed.roots, vec!["C:\\docs".to_string()]);
+        assert_eq!(parsed.out.as_deref(), Some("snap.bin"));
+        assert!(!parsed.with_apps);
+        assert!(parsed.exclusions.is_none());
+    }
+
+    #[test]
+    fn index_parsea_flag_progress() {
+        let parsed = parse_index_args(&args(&[
+            "--progress",
+            "C:\\docs",
+            "--with-apps",
+            "--exclusions",
+            "ex.json",
+        ]))
+        .expect("args");
+        assert!(parsed.progress, "--progress debe activarse");
+        assert!(parsed.with_apps);
+        assert_eq!(parsed.exclusions.as_deref(), Some("ex.json"));
+        assert_eq!(parsed.roots, vec!["C:\\docs".to_string()]);
+    }
+
+    #[test]
+    fn index_rechaza_flags_desconocidas_y_raices_vacias() {
+        assert_eq!(
+            parse_index_args(&args(&["--progress", "--raro", "C:\\docs"])),
+            Err(CliError::Usage)
+        );
+        assert_eq!(
+            parse_index_args(&args(&["--progress"])),
+            Err(CliError::Usage)
+        );
+        assert_eq!(parse_index_args(&args(&["--out"])), Err(CliError::Usage));
+        assert_eq!(parse_index_args(&args(&[])), Err(CliError::Usage));
+    }
 }

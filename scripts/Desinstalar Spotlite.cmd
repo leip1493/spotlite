@@ -2,6 +2,7 @@
 setlocal EnableExtensions
 set "DIR=%~dp0"
 set "NOPAUSE=%NOPAUSE%"
+if "%~1"=="" if not "%SPOTLITE_UNINSTALL_NO_GUI%"=="1" if exist "%DIR%uninstaller-wizard.ps1" goto gui
 pushd "%TEMP%" >nul 2>&1
 powershell -NoProfile -ExecutionPolicy Bypass -File "%DIR%uninstall.ps1" -KeepSelfCmd %*
 set "EC=%ERRORLEVEL%"
@@ -21,3 +22,7 @@ set "HELPER=%TEMP%\spotlite-cleanup-%RANDOM%-%RANDOM%.cmd"
 ) > "%HELPER%"
 "%HELPER%"
 exit /b %EC%
+
+:gui
+start "" powershell -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "%DIR%uninstaller-wizard.ps1" -SelfCleanup
+exit /b 0

@@ -10,22 +10,26 @@ Overlay de búsqueda instantánea estilo Spotlight (macOS) escrito en Rust puro,
 
 Requisitos: **Windows 10+ x64**. No hace falta Rust ni Visual Studio para usar los binarios publicados en Releases.
 
-### Opción A — instalador recomendado
+### Opción A — instalador recomendado (asistente visual)
 
 1. Descarga `spotlite-windows-x64.zip` desde [`Releases`](https://github.com/leip1493/spotlite/releases/latest) y descomprímelo en una carpeta.
-2. Ejecuta **`Instalar Spotlite.cmd`** (doble clic). El instalador:
-   - copia `spotlite.exe` y `spotlite-cli.exe` a `%LOCALAPPDATA%\spotlite\bin`;
-   - indexa `%USERPROFILE%\Documents` + apps del sistema (`.lnk` y UWP) en `%LOCALAPPDATA%\spotlite\index\default.bin`;
-   - registra la tarea programada `Spotlite` para iniciar sesión;
-   - abre Spotlite en la bandeja. Presiona **`Alt+Space`** (o `Ctrl+Shift+Space` si está ocupado).
-3. Para elegir otra carpeta o evitar autostart/indexado, usa PowerShell:
+2. Ejecuta **`SpotliteSetup.exe`** (doble clic; es el instalador, no hace falta abrir scripts `.ps1`). Se abre un asistente visual en español:
+   - **Carpetas**: elige una o varias carpetas para indexar (por defecto `Documentos`; botón **Agregar otra carpeta…** con el selector de Windows).
+   - **Qué omitir**: perfil **Equilibrado** (recomendado), **Incluir todo** o **Personalizado** con categorías y carpetas/extensiones extra.
+   - **Opciones**: carpeta de programas, carpeta de datos/preferencias, inicio automático, abrir al terminar y accesos directos en Inicio/Escritorio.
+   - **Resumen** y progreso; al terminar muestra el atajo **`Alt + Space`** (o `Ctrl + Shift + Space` si está ocupado).
+3. La instalación copia `spotlite.exe` y `spotlite-cli.exe` en `%LOCALAPPDATA%\spotlite\bin`, guarda índice y preferencias en `%LOCALAPPDATA%\spotlite` (o en la carpeta elegida; se enlaza con `data-dir.txt`) y crea el snapshot con todas las carpetas elegidas + apps del sistema (`.lnk` y UWP). `SpotliteSetup.exe` embebe los scripts del asistente, el desinstalador y el logo real (`assets/spotlite.png`), tiene icono propio y muestra la versión de `Cargo.toml`; no necesita que ejecutes `.ps1` a mano. El instalador y el overlay usan el icono/logo reales de Spotlite, y el progreso de indexado muestra la carpeta actual, carpetas/archivos contados y porcentaje fluido en la barra.
+4. **Desinstalación visual**: doble clic en `Desinstalar Spotlite.cmd` o ejecuta `SpotliteSetup.exe --uninstall` (funciona incluso si el `.exe` está solo, sin binarios junto a él). El asistente detecta `InstallDir`, `DataDir` (respetando `data-dir.txt` con BOM), procesos activos y accesos directos; permite conservar los datos por defecto o borrarlos marcando la casilla, muestra progreso real por etapas y avisa si hay procesos de Spotlite abiertos. `Desinstalar Spotlite.cmd -SkipTask`/`SPOTLITE_UNINSTALL_NO_GUI=1` mantiene el flujo CLI para automatización.
+5. **Instalación desatendida/avanzada** (sin asistente): `Instalar Spotlite.cmd -NoLaunch` o `SpotliteSetup.exe` no acepta flags de instalación (es el asistente); para automatizar usa:
    ```powershell
-   powershell -NoProfile -ExecutionPolicy Bypass -File .\install-release.ps1 -Roots "D:\MisDocumentos"
+   powershell -NoProfile -ExecutionPolicy Bypass -File .\install-release.ps1 `
+     -Roots "C:\Users\User\Documents|D:\Proyectos" -DataDir "D:\SpotliteData" `
+     -ExclusionsPreset custom -DisabledCategories "deps,bins" -ExtraSuffixes ".git,.zip" `
+     -StartMenuShortcut -DesktopShortcut
    # opciones: -NoIndex  -NoAutostart  -NoLaunch  -InstallDir "C:\ruta"
    ```
-4. Para desinstalar: doble clic en `Desinstalar Spotlite.cmd`, o
-   `powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -PurgeData` (este último borra solo datos conocidos de Spotlite: snapshot/índice, updates, frecency, exclusiones, recetas, log, novedades/errores y backups de exclusiones; elimina cada carpeta únicamente si queda vacía y conserva archivos ajenos).
-   `uninstall.ps1` elimina **solo** los archivos propios de Spotlite (`spotlite.exe`, `spotlite-cli.exe`, `uninstall.ps1`, `Desinstalar Spotlite.cmd`, backups/temporales `.bak`/`.new`); la carpeta solo se borra si queda completamente vacía (si hay archivos ajenos los conserva y avisa). Si no puede detener procesos o borrar archivos/tarea, termina con código distinto de 0.
+6. Desinstalación por scripts: `powershell -NoProfile -ExecutionPolicy Bypass -File .\uninstall.ps1 -PurgeData` (este último borra solo datos conocidos de Spotlite: snapshot/índice, updates, frecency, exclusiones, recetas, log, novedades/errores y backups de exclusiones; elimina cada carpeta únicamente si queda vacía y conserva archivos ajenos).
+   `uninstall.ps1` elimina **solo** los archivos propios de Spotlite (`spotlite.exe`, `spotlite-cli.exe`, `uninstall.ps1`, `uninstaller-wizard.ps1`, `spotlite.png`, `Desinstalar Spotlite.cmd`, backups/temporales `.bak`/`.new`), emite `[STAGE]` UTF-8 con `-StageLogPath`, cierra procesos con `taskkill /T /F` y conserva la carpeta si hay archivos ajenos; la carpeta solo se borra si queda completamente vacía (si hay archivos ajenos los conserva y avisa). Si no puede detener procesos o borrar archivos/tarea, termina con código distinto de 0.
 
 > **SmartScreen**: los binarios no están firmados con Authenticode; Windows puede mostrar “Windows protegió tu PC” la primera vez. Si prefieres, compila desde fuente con la sección siguiente. Verifica el ZIP con `SHA256SUMS.txt`: `Get-FileHash .\spotlite-windows-x64.zip -Algorithm SHA256`.
 
@@ -69,14 +73,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\uninstall.ps1 -PurgeData
   - `Ctrl+Shift+Enter` revelar en Explorer · `Ctrl+C` copiar path · clic en una fila abre.
   - **Acciones**: botón `Acciones` en el footer (palette filtrable sobre la fila seleccionada; `↑↓` elige, `Enter` ejecuta, `Esc` cierra).
 - Bandeja (tray): Mostrar/ocultar, Salir. Instancia única: una segunda instancia sale sin abrir ventana.
-- Argumentos: `--snapshot <path>` (default `%LOCALAPPDATA%\spotlite\index\default.bin`), `--frecency <path>` (default `%LOCALAPPDATA%\spotlite\frecency.bin`), `--exclusions <path>` (default `%LOCALAPPDATA%\spotlite\exclusions.json`), `--selftest` (abre la ventana real, renderiza, verifica el framebuffer y sale con 0).
+- Argumentos: `--snapshot <path>` (default `%LOCALAPPDATA%\spotlite\index\default.bin`; respeta `data-dir.txt` si existe), `--frecency <path>` (default `%LOCALAPPDATA%\spotlite\frecency.bin`), `--exclusions <path>` (default `%LOCALAPPDATA%\spotlite\exclusions.json`), `--selftest` (abre la ventana real, renderiza, verifica el framebuffer y sale con 0).
 - Paneles del footer: **Filtros** (checkboxes `build`/`deps`/`temp`/`bins` + **Reindexar ahora**), **Vista previa** (toggle), **Ajustes** (vista previa, atajo global actual, carpetas indexadas, versión, **Buscar actualizaciones** y **Reindexar ahora** para crear el índice inicial), **Acciones**.
 - Las categorías con cambios sin reindexar muestran `•`; `Esc` cierra el panel. Al abrir un resultado se registra lanzamiento + afinidad query→resultado y se persiste `frecency.bin` (escritura atómica best-effort, podada a 2000 claves × 16 afinidades).
 
 ### CLI (`spotlite-cli`)
 
 ```
-spotlite-cli index <root> [--out <snapshot>] [--with-apps] [--exclusions <file>]
+spotlite-cli index <root>... [--out <snapshot>] [--with-apps] [--exclusions <file>]
 spotlite-cli search [--snapshot <snapshot>] [--limit <n>] <query...>
 spotlite-cli search --demo <query>
 spotlite-cli watch <root> [--snapshot <snapshot>] [--seconds <n>] [--exclusions <file>]
@@ -84,10 +88,14 @@ spotlite-cli exclusions list [--exclusions <file>]
 spotlite-cli exclusions set <cat>=on|off ... [--exclusions <file>]
 ```
 
-- `index`: recorre `root` (walker NTFS paralelo, sin admin), aplica las exclusiones configuradas, opcionalmente agrega apps del sistema (`--with-apps`) y escribe el snapshot atómico. Salida: `indexed N entries (A apps, E excluded, X errors) in T ms -> path`.
+- `index`: recorre una o varias carpetas `root` (walker NTFS paralelo, sin admin; deduplica rutas), aplica las exclusiones configuradas, opcionalmente agrega apps del sistema (`--with-apps`) y escribe el snapshot atómico con todas las raíces en `meta.roots`. Salida: `indexed N entries (A apps, E excluded, X errors) in T ms -> path`.
 - `search`: carga el snapshot y devuelve hasta `limit` (default 20) líneas `score<TAB>path`, ordenadas por score desc.
 - `watch`: observa `root` con `ReadDirectoryChangesW`, aplica altas/modificaciones/borrados/renombres al índice cargado del snapshot (reindexa el subárbol si se agrega/renombra un directorio; re-walk completo ante overflow), ignora eventos dentro de rutas excluidas e imprime `added|updated|removed<TAB>path`; al salir persiste el snapshot.
 - `exclusions list|set`: muestra o cambia las categorías de exclusión (ver abajo).
+
+### Progreso de indexado
+
+`spotlite-cli index <carpeta>... --progress` escribe líneas `[PROGRESS] phase=scan|apps|write|done ...` con `flush()` inmediato (pensadas para el instalador y automatización; no cambian la salida normal si se omite el flag). El instalador traduce esas líneas a `[STAGE]` legibles y el asistente muestra la carpeta actual, el conteo de carpetas/archivos y un porcentaje que avanza sin retroceder.
 
 ### Sintaxis de query
 
@@ -121,7 +129,7 @@ Cuatro categorías tildables/destildables, **activas por defecto** (el sistema s
 
 - **En la app**: botón **Filtros** en el pie del overlay → panel con las 4 checkboxes (marca `•` si hay cambios sin reindexar) → botón **Reindexar ahora** (lanza el walk + apps en segundo plano y reemplaza el índice en caliente sin cerrar la ventana). `Esc` cierra el panel.
 - **Por consola**: `spotlite-cli exclusions list`, `spotlite-cli exclusions set deps=off temp=off` (los cambios se persisten atómicamente).
-- **Archivo** `%LOCALAPPDATA%\spotlite\exclusions.json` (editable a mano; `--exclusions <file>` usa otra ruta):
+- **Archivo** `%LOCALAPPDATA%\spotlite\exclusions.json` (o en la carpeta indicada por `data-dir.txt`; editable a mano; `--exclusions <file>` usa otra ruta):
 
 ```json
 {
@@ -133,6 +141,8 @@ Cuatro categorías tildables/destildables, **activas por defecto** (el sistema s
 ```
 
 `disabled` lista las categorías destildadas (vacío = todas activas); `extra_dirs` y `extra_suffixes` agregan reglas propias. El `watch` descarta eventos dentro de rutas excluidas. Medido en `Documents`: 137 896 entradas en 850 ms con exclusiones vs. 291 003 en 11.2 s sin exclusiones (-53% de entradas, ~13× más rápido).
+
+**Contrato del instalador (`-ConfigFile` del asistente):** `exclusions.extraDirs` (string[]) va siempre a `extra_dirs` y `exclusions.extraSuffixes` (string[]) a `extra_suffixes` (con punto inicial). Por compatibilidad, `exclusions.extraExcludes` acepta `dir:...`, `ext:...`, valores terminados en `/` o `\`, nombres de carpeta oculta conocidos (`.git`, `.svn`, `.hg`, `.vscode`, `.idea`, `.cache`, `.cargo`, `.github`, `.vs`, `.next`, `.nuxt`, `.venv`, `.gradle`, `.yarn`, `.npm`, `.parcel-cache`, `.turbo`, `.vercel`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.svelte-kit`, `.output`, `.pnpm-store`) que van a `extra_dirs`; el resto con punto inicial va a `extra_suffixes` y el resto a `extra_dirs`. Los arrays del JSON (`roots`, `extraDirs`, `extraSuffixes`, `extraExcludes`) se conservan como arrays, por lo que una ruta con coma no se parte. `DataDir` no puede ser una raíz de unidad ni `USERPROFILE`, `LOCALAPPDATA`, `APPDATA`, `WINDIR`, `ProgramFiles`, `ProgramFiles(x86)`, `Documents`, `Desktop`, `ProgramData` o `SystemRoot`, ni igual a `InstallDir`.
 
 ## Desarrollo con feedback rápido
 
@@ -183,7 +193,7 @@ Mock HTML de UI (referencia visual, ya portada a egui en VS16): `ui-preview/spot
 - **Logs**: revisa `%LOCALAPPDATA%\spotlite\spotlite.log` (rota a `.log.old` al superar 1 MiB). Ahí quedan errores de snapshot, exclusión inválida, recetas rechazadas, hotkey y pánicos.
 - **`exclusions.json` dañado**: Spotlite crea un backup `exclusions.json.corrupt.<nanos>.bak`, usa los valores por defecto y lo avisa en el log/footer.
 - **Receta rechazada**: los placeholders se expanden ya entrecomillados; no pongas comillas alrededor en la plantilla y evita valores con `%`, comillas o caracteres de control. Revisa el límite de 64 recetas / 256 KiB.
-- **La instalación de `install.ps1` falla por ExecutionPolicy**: usa `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 ...` o el instalador de release `Instalar Spotlite.cmd`.
+- **La instalación de `install.ps1` falla por ExecutionPolicy**: usa `powershell -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 ...` o el instalador de release `SpotliteSetup.exe` (o `Instalar Spotlite.cmd`).
 - **Desinstalar**: `Desinstalar Spotlite.cmd` quita la tarea programada y los binarios; `uninstall.ps1 -PurgeData` borra solo datos conocidos de Spotlite (índice/updates, frecency, exclusiones, recetas, log, novedades/errores y backups de exclusiones) y elimina cada carpeta únicamente si queda vacía, preservando archivos ajenos. `uninstall.ps1` solo borra archivos propios y devuelve error si no puede detener los procesos o eliminar archivos/tarea.
 - **Actualizador**: si “Buscar actualizaciones” falla, revisa conectividad a GitHub y `%LOCALAPPDATA%\spotlite\spotlite.log`; si se corta la descarga o el SHA-256 no coincide, se borra el staging y no se modifica nada. Si falla el reemplazo/relanzamiento, se restaura la versión anterior y el error se muestra al arrancar (`update_error.txt`); las notas de la última actualización se muestran una sola vez al abrir la versión nueva.
 
@@ -199,14 +209,14 @@ Mock HTML de UI (referencia visual, ya portada a egui en VS16): `ui-preview/spot
 | `spotlite-frecency` | Ranking aprendido con reloj inyectado: `boost`/`affinity_bonus`/`composite`, poda acotada (`prune`), persistencia binaria robusta | 33 |
 | `spotlite-apps` | Enumeración de accesos `.lnk` (Start Menu usuario+todos, Escritorios, target vía COM) y apps UWP (`shell:AppsFolder`) | 13 |
 | `spotlite-usn` | Capa privilegiada NTFS: `enumerate_mft`, `read_journal`, parseo puro de `USN_RECORD` V2/V3 y `resolve_paths`; `AccessDenied` limpio sin admin | 39 (+3 elevados `#[ignore]`) |
-| `spotlite-config` | Exclusiones tildables: `Category` (`build`/`deps`/`temp`/`bins`), `ExclusionSettings` + `exclusions.json` atómico con backup de corruptos y límites (`load_or_default_checked`), `ExclusionRules` para walker/watcher | 23 |
-| `spotlite-app` | Bin `spotlite`: overlay eframe/egui 0.38 (renderer wgpu, ventana opaca frameless always-on-top 680×400, arrastrable desde banda superior/lupa/márgenes), hotkey global, tray, instancia única por mutex, log a archivo + panic hook, búsqueda async con worker único + debounce 90 ms + cancelación cooperativa, resultados paginados en lista virtualizada, acciones, frecency podada, panel de filtros con reindexado en caliente e indexado inicial desde Ajustes, **modos Buscar ⇄ Carpetas** (pills/Tab, breadcrumb clickeable, ruta directa, filtro local con operadores), **vista previa** con límites de imagen (texto, miniaturas, PDF/app/binario, hijos de carpeta) con toggle en footer, metadata real en filas, recientes al abrir vacío, calculadora, panel Ajustes, **Acciones deterministas** (palette con confirmación, papelera, terminal, copiar, recetas `commands.txt` seguras con límites), **NL determinista**, **actualizador** (WinHTTP streaming + validación de redirects + helper `--apply-update` transaccional con rollback + ventana modal de changelog/novedades), `--selftest` con verificación de framebuffer | 121 (+2 red `#[ignore]`) |
+| `spotlite-config` | Exclusiones tildables: `Category` (`build`/`deps`/`temp`/`bins`), `ExclusionSettings` + `exclusions.json` atómico con backup de corruptos y límites (`load_or_default_checked`), `ExclusionRules` para walker/watcher, `data_dir_from` (pointer `data-dir.txt`, tolera BOM UTF-8) | 26 |
+| `spotlite-app` | Bin `spotlite`: overlay eframe/egui 0.38 (renderer wgpu, ventana opaca frameless always-on-top 680×400, arrastrable desde banda superior/lupa/márgenes), hotkey global, tray, instancia única por mutex, log a archivo + panic hook, búsqueda async con worker único + debounce 90 ms + cancelación cooperativa, resultados paginados en lista virtualizada, acciones, frecency podada, panel de filtros con reindexado en caliente e indexado inicial desde Ajustes, **modos Buscar ⇄ Carpetas** (pills/Tab, breadcrumb clickeable, ruta directa, filtro local con operadores), **vista previa** con límites de imagen (texto, miniaturas, PDF/app/binario, hijos de carpeta) con toggle en footer, metadata real en filas, recientes al abrir vacío, calculadora, panel Ajustes, **Acciones deterministas** (palette con confirmación, papelera, terminal, copiar, recetas `commands.txt` seguras con límites), **NL determinista**, **actualizador** (WinHTTP streaming + validación de redirects + helper `--apply-update` transaccional con rollback + ventana modal de changelog/novedades), `--selftest` con verificación de framebuffer | 122 (+2 red `#[ignore]`) |
 | `spotlite-update` | Dominio puro del actualizador: allowlist estricta de hosts HTTPS, `validate_update_url`, `parse_manifest`, SemVer, `Sha256` incremental sin `Vec`, límites/truncado seguro de `notes`; sin Win32 ni red | 36 |
 | `spotlite-calc` | Evaluador aritmético puro seguro (`evaluate(&str) -> Option<CalcResult>`): + - * / ^, paréntesis, unario, formato 6 decimales; sin deps | 13 |
 | `spotlite-preview` | Lectura acotada para vista previa de texto (`preview_file(&Path, max_bytes) -> FilePreview`): tope bytes/líneas, NUL→Binary, CRLF, UTF-8 lossy; sin deps | 9 |
-| `spotlite-cli` | Bin `spotlite-cli`: fachada e2e de index/search/watch/exclusions | 25 |
+| `spotlite-cli` | Bin `spotlite-cli`: fachada e2e de index/search/watch/exclusions (index multi-root) | 26 |
 
-Total workspace: **467 tests verdes, 6 ignorados** (1 perf de índice + 2 de red del actualizador + 3 de USN que requieren administrador). Tests de scripts: **53 Pester** en `scripts/tests/Scripts.Tests.ps1`.
+Total workspace: **494 tests verdes, 6 ignorados** (1 perf de índice + 2 de red del actualizador + 3 de USN que requieren administrador). Tests de scripts: **96 Pester** en `scripts/tests/Scripts.Tests.ps1`.
 
 ## Rendimiento medido
 
@@ -254,8 +264,7 @@ powershell -ExecutionPolicy Bypass -File .\crates\spotlite-usn\scripts\run-eleva
 - **Firma**: los binarios de release no tienen firma Authenticode ni VersionInfo embebida; SmartScreen puede advertir.
 - **RAM**: la app con 1.70M entradas ronda 640 MB de working set (base wgpu/egui ~167 MB); bajar el índice requiere refactorizar paths/mapas (arena de paths/streaming de decode).
 - **Índice vivo dentro del overlay**: la app carga el snapshot al arrancar; `watch` existe y está testeado en el CLI pero todavía no está conectado como hilo de fondo de la app (los cambios en disco se reflejan re-indexando o reiniciando la app).
-- **Un root por snapshot**: `index` toma una carpeta; multi-root/multi-volumen está pendiente (el snapshot guarda `meta.roots` para cuando se soporte).
-- **Sin iconos nativos por archivo** (se muestra un tile con inicial y color) y **sin Ctrl+Enter como admin** todavía.
+- **Sin iconos nativos por archivo** (se muestra un tile con inicial y color; el icono/logo de la app y los instaladores sí es real) y **sin Ctrl+Enter como admin** todavía.
 - **USN/MFT (VS7)**: el crate `spotlite-usn` está implementado y testeado en su parte pura; los tests elevados reales no se corrieron (falta admin) y falta el helper elevado (tarea programada/servicio + named pipe) que alimente al proceso sin privilegios. Hoy el camino sin admin (walker paralelo, 1.4 s para 279k) cumple de sobra para carpetas de usuario.
 - **Multi-monitor / DPI por monitor**: la ventana se posiciona en el monitor primario (DPI del sistema).
 - La interfaz de la app está en español; no hay i18n.

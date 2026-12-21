@@ -27,14 +27,21 @@ pub fn reindex_summary(entries: usize, apps: usize, excluded: usize, ms: u128) -
     format!("Reindexado: {entries} entradas ({excluded} excluidas, {apps} apps) en {ms} ms")
 }
 
-/// Primera raíz de `snapshot.meta.roots` que existe como directorio.
-pub fn reindex_root(snapshot: &Snapshot) -> Option<PathBuf> {
+/// Todas las raíces existentes de `snapshot.meta.roots`, en orden.
+pub fn reindex_roots(snapshot: &Snapshot) -> Vec<PathBuf> {
     snapshot
         .meta
         .roots
         .iter()
         .map(PathBuf::from)
-        .find(|root| !root.as_os_str().is_empty() && root.is_dir())
+        .filter(|root| !root.as_os_str().is_empty() && root.is_dir())
+        .collect()
+}
+
+/// Primera raíz de `snapshot.meta.roots` que existe como directorio.
+#[cfg(test)]
+pub fn reindex_root(snapshot: &Snapshot) -> Option<PathBuf> {
+    reindex_roots(snapshot).into_iter().next()
 }
 
 #[cfg(test)]
@@ -176,5 +183,23 @@ mod tests {
         let found = reindex_root(&snap).expect("debe encontrar el root existente");
         assert!(Path::new(&found).is_dir());
         assert_eq!(found, dir.0);
+    }
+
+    #[test]
+    fn reindex_roots_returns_all_existing_directories_in_order() {
+        let first = TempDir::new("m1");
+        let second = TempDir::new("m2");
+        let missing = first.0.join("no-existe");
+        let roots = [
+            missing.to_string_lossy().into_owned(),
+            first.0.to_string_lossy().into_owned(),
+            second.0.to_string_lossy().into_owned(),
+        ];
+        let refs: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let snap = snapshot_with_roots(&refs);
+        assert_eq!(
+            reindex_roots(&snap),
+            vec![first.0.clone(), second.0.clone()]
+        );
     }
 }

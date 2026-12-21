@@ -504,10 +504,117 @@ impl ExclusionRules {
     }
 }
 
-/// `%LOCALAPPDATA%\spotlite\exclusions.json` (fallback relativo si no hay).
+pub const DATA_DIR_POINTER: &str = "data-dir.txt";
+
+/// Directorio de datos de usuario. Por defecto `%LOCALAPPDATA%\spotlite`, pero
+/// si existe `data-dir.txt` alli con una ruta absoluta, se usa esa carpeta.
+pub fn data_dir_from(local_app_data: Option<&str>) -> PathBuf {
+    match local_app_data {
+        Some(dir) if !dir.is_empty() => {
+            let default = PathBuf::from(dir).join("spotlite");
+            if let Ok(raw) = fs::read_to_string(default.join(DATA_DIR_POINTER)) {
+                // Windows puede escribir un BOM UTF-8 al inicio del archivo;
+                // `trim()` no lo elimina porque no es un espacio en blanco.
+                let candidate = raw.trim_start_matches('\u{feff}').trim();
+                if !candidate.is_empty() {
+                    let path = PathBuf::from(candidate);
+                    if path.is_absolute() {
+                        return path;
+                    }
+                }
+            }
+            default
+        }
+        _ => PathBuf::from("spotlite"),
+    }
+}
+
+/// `%LOCALAPPDATA%\spotlite\exclusions.json` (o `data-dir.txt` si existe; fallback relativo).
 pub fn default_config_path(local_app_data: Option<&str>) -> PathBuf {
     match local_app_data {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir).join("spotlite").join("exclusions.json"),
+        Some(dir) if !dir.is_empty() => data_dir_from(Some(dir)).join("exclusions.json"),
         _ => PathBuf::from("spotlite-exclusions.json"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let id = SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "spotlite-config-{label}-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn data_dir_defaults_without_pointer_and_honors_absolute_pointer() {
+        let base = TempDir::new("data");
+        let base_s = base.0.to_string_lossy().into_owned();
+        let default = base.0.join("spotlite");
+        assert_eq!(data_dir_from(Some(&base_s)), default);
+        assert_eq!(
+            default_config_path(Some(&base_s)),
+            default.join("exclusions.json")
+        );
+        fs::create_dir_all(&default).unwrap();
+        let custom = TempDir::new("custom");
+        fs::write(
+            default.join(DATA_DIR_POINTER),
+            custom.0.to_string_lossy().as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(data_dir_from(Some(&base_s)), custom.0);
+        assert_eq!(
+            default_config_path(Some(&base_s)),
+            custom.0.join("exclusions.json")
+        );
+    }
+
+    #[test]
+    fn data_dir_ignores_relative_or_empty_pointer() {
+        let base = TempDir::new("badptr");
+        let base_s = base.0.to_string_lossy().into_owned();
+        let default = base.0.join("spotlite");
+        fs::create_dir_all(&default).unwrap();
+        fs::write(default.join(DATA_DIR_POINTER), b"relativa/datos").unwrap();
+        assert_eq!(data_dir_from(Some(&base_s)), default);
+        fs::write(default.join(DATA_DIR_POINTER), b"   \n").unwrap();
+        assert_eq!(data_dir_from(Some(&base_s)), default);
+    }
+
+    #[test]
+    fn data_dir_strips_utf8_bom_from_pointer() {
+        let base = TempDir::new("bom");
+        let base_s = base.0.to_string_lossy().into_owned();
+        let default = base.0.join("spotlite");
+        fs::create_dir_all(&default).unwrap();
+        let custom = TempDir::new("bomcustom");
+        // Windows puede guardar el puntero con BOM UTF-8 y fin de línea CRLF.
+        let mut content = String::from('\u{feff}');
+        content.push_str(&custom.0.to_string_lossy());
+        content.push_str("\r\n");
+        fs::write(default.join(DATA_DIR_POINTER), content.as_bytes()).unwrap();
+        // Debe devolver la ruta absoluta sin el BOM inicial.
+        assert_eq!(data_dir_from(Some(&base_s)), custom.0);
+        assert_eq!(
+            default_config_path(Some(&base_s)),
+            custom.0.join("exclusions.json")
+        );
     }
 }

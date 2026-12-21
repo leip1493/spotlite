@@ -68,6 +68,41 @@ const COL_HOVER: Color32 = Color32::from_rgb(34, 38, 48);
 const COL_MATCH: Color32 = Color32::from_rgb(255, 205, 100);
 const COL_SEPARATOR: Color32 = Color32::from_rgb(42, 46, 56);
 
+/// Logo real de Spotlite (única fuente de verdad en `assets/`).
+/// `spotlite-32.png`: ícono de la bandeja del sistema.
+const APP_TRAY_PNG: &[u8] = include_bytes!("../../../assets/spotlite-32.png");
+/// `spotlite-64.png`: ícono de la ventana (barra de tareas / Alt+Tab).
+const APP_WINDOW_PNG: &[u8] = include_bytes!("../../../assets/spotlite-64.png");
+/// `spotlite.ico`: lo incrusta `build.rs` en `spotlite.exe`; aquí solo se
+/// inspecciona en los tests para detectar regresiones del asset.
+#[cfg(test)]
+const APP_ICO: &[u8] = include_bytes!("../../../assets/spotlite.ico");
+
+/// Tamaños (lado en px) declarados en el header de un `.ico` (0 significa 256
+/// en el formato ICO). Devuelve `None` si el header no es válido.
+#[cfg(test)]
+fn ico_sizes(bytes: &[u8]) -> Option<Vec<u32>> {
+    if bytes.len() < 6 || bytes[0] != 0 || bytes[1] != 0 || bytes[2] != 1 || bytes[3] != 0 {
+        return None;
+    }
+    let count = u16::from_le_bytes([bytes[4], bytes[5]]) as usize;
+    if count == 0 || bytes.len() < 6 + count * 16 {
+        return None;
+    }
+    let side = |value: u8| if value == 0 { 256u32 } else { u32::from(value) };
+    let mut sizes = Vec::with_capacity(count);
+    for index in 0..count {
+        let entry = 6 + index * 16;
+        let width = side(bytes[entry]);
+        let height = side(bytes[entry + 1]);
+        if width != height {
+            return None;
+        }
+        sizes.push(width);
+    }
+    Some(sizes)
+}
+
 /// Punto de entrada de la UI: configura la ventana y corre el event loop.
 pub fn run(args: Args) -> Result<(), String> {
     let _instance_guard = if args.selftest {
@@ -98,6 +133,7 @@ pub fn run(args: Args) -> Result<(), String> {
         // en blanco en este escritorio (Radeon RX 580, Windows 10).
         .with_transparent(false)
         .with_taskbar(false)
+        .with_icon(load_window_icon())
         .with_always_on_top();
     let options = eframe::NativeOptions {
         viewport,
@@ -219,14 +255,51 @@ fn search_worker(
     }
 }
 
-/// Resultado del reindexado en segundo plano.
+/// Mensajes que el hilo de reindexado envía a la UI.
 enum ReindexMsg {
+    /// Avance en vivo durante el escaneo, la enumeración de apps, la escritura
+    /// del snapshot y la carga del índice en memoria.
+    Progress {
+        phase: String,
+        dirs: u64,
+        entries: u64,
+        excluded: u64,
+        current_dir: String,
+    },
     Done {
         index: Arc<Index>,
         roots: Vec<String>,
         summary: String,
     },
     Failed(String),
+}
+
+/// Progreso del reindexado que la UI conserva para pintar el feedback.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ReindexProgress {
+    phase: String,
+    dirs: u64,
+    entries: u64,
+    excluded: u64,
+    current_dir: String,
+}
+
+impl ReindexProgress {
+    fn new(
+        phase: impl Into<String>,
+        dirs: u64,
+        entries: u64,
+        excluded: u64,
+        current_dir: impl Into<String>,
+    ) -> Self {
+        Self {
+            phase: phase.into(),
+            dirs,
+            entries,
+            excluded,
+            current_dir: current_dir.into(),
+        }
+    }
 }
 
 enum UpdateMsg {
@@ -377,6 +450,10 @@ struct SpotliteApp {
     reindex_tx: mpsc::Sender<ReindexMsg>,
     reindex_rx: mpsc::Receiver<ReindexMsg>,
     reindexing: bool,
+    /// Último avance recibido del hilo de reindexado (se limpia al terminar).
+    reindex_progress: Option<ReindexProgress>,
+    /// Instante de inicio del reindexado en curso (para el tiempo transcurrido).
+    reindex_started: Option<Instant>,
     update_phase: UpdatePhase,
     update_dialog: Option<UpdateDialog>,
     pending_update_dialog: Option<UpdateManifest>,
@@ -539,6 +616,10 @@ impl SpotliteApp {
             MenuEvent::set_event_handler(Some(handler));
         }
         let tray = if is_selftest { None } else { build_tray() };
+        // Hook de diagnóstico: `SPOTLITE_SELFTEST_REINDEX=1` + `--selftest`
+        // pinta el indicador de reindexado con un progreso de ejemplo (sin
+        // lanzar el hilo real) para inspeccionar el layout en el PNG.
+        let selftest_reindex = is_selftest && env_flag_enabled("SPOTLITE_SELFTEST_REINDEX");
 
         let mut app = Self {
             state,
@@ -559,7 +640,9 @@ impl SpotliteApp {
             filters_dirty: false,
             reindex_tx,
             reindex_rx,
-            reindexing: false,
+            reindexing: selftest_reindex,
+            reindex_progress: selftest_reindex.then(selftest_reindex_progress),
+            reindex_started: selftest_reindex.then(|| Instant::now() - Duration::from_secs(7)),
             update_phase,
             update_dialog,
             pending_update_dialog: None,
@@ -591,7 +674,7 @@ impl SpotliteApp {
             folder_history: Vec::new(),
             recents: Vec::new(),
             recents_selected: 0,
-            show_settings: false,
+            show_settings: is_selftest && env_flag_enabled("SPOTLITE_SELFTEST_SETTINGS"),
             show_preview: true,
             show_actions: false,
             actions_prev_query: String::new(),
@@ -1312,20 +1395,40 @@ impl SpotliteApp {
             return;
         }
         self.reindexing = true;
+        self.reindex_started = Some(Instant::now());
+        self.reindex_progress = Some(ReindexProgress::new("Preparando reindexado…", 0, 0, 0, ""));
         let settings = self.exclusions.clone();
         let snapshot_path = self.snapshot_path.clone();
         let fallback_root = default_index_root();
         let tx = self.reindex_tx.clone();
         let ctx = self.ctx.clone();
+        let progress_tx = tx.clone();
+        let progress_ctx = ctx.clone();
         let spawned = std::thread::Builder::new()
             .name("spotlite-reindex".into())
             .spawn(move || {
-                let msg = run_reindex(&settings, &snapshot_path, fallback_root.as_deref());
+                let msg = run_reindex_with_progress(
+                    &settings,
+                    &snapshot_path,
+                    fallback_root.as_deref(),
+                    move |progress| {
+                        let _ = progress_tx.send(ReindexMsg::Progress {
+                            phase: progress.phase,
+                            dirs: progress.dirs,
+                            entries: progress.entries,
+                            excluded: progress.excluded,
+                            current_dir: progress.current_dir,
+                        });
+                        progress_ctx.request_repaint();
+                    },
+                );
                 let _ = tx.send(msg);
                 ctx.request_repaint();
             });
         if let Err(e) = spawned {
             self.reindexing = false;
+            self.reindex_started = None;
+            self.reindex_progress = None;
             self.set_status(format!("No se pudo iniciar el reindexado: {e}"));
         }
     }
@@ -1852,6 +1955,10 @@ impl SpotliteApp {
                 ui.add_space(3.0);
             }
             ui.add_space(4.0);
+            if self.reindexing {
+                self.draw_reindex_progress(ui, 46);
+                ui.add_space(2.0);
+            }
             ui.horizontal(|ui| {
                 let can_reindex = !self.reindexing;
                 if ui
@@ -1860,12 +1967,41 @@ impl SpotliteApp {
                 {
                     self.spawn_reindex();
                 }
-                if self.reindexing {
-                    ui.label(RichText::new("Reindexando…").size(12.0).color(COL_ACCENT));
-                }
                 if ui.button("Cerrar").clicked() {
                     self.show_filters = false;
                 }
+            });
+        });
+    }
+
+    /// Tiempo transcurrido del reindexado en curso (cero si no hay ninguno).
+    fn reindex_elapsed(&self) -> Duration {
+        self.reindex_started
+            .map_or(Duration::ZERO, |started| started.elapsed())
+    }
+
+    /// Feedback visible del reindexado en curso: `Spinner` + fase + contadores +
+    /// tiempo transcurrido + ruta actual truncada. No dibuja nada si no se
+    /// está reindexando.
+    fn draw_reindex_progress(&self, ui: &mut egui::Ui, max_dir_chars: usize) {
+        if !self.reindexing {
+            return;
+        }
+        let elapsed = self.reindex_elapsed();
+        let phase = self
+            .reindex_progress
+            .as_ref()
+            .map(|progress| progress.phase.clone())
+            .unwrap_or_else(|| "Reindexando…".to_string());
+        ui.horizontal(|ui| {
+            ui.add(egui::Spinner::new().size(14.0));
+            ui.vertical(|ui| {
+                ui.label(RichText::new(phase).size(12.0).color(COL_ACCENT));
+                let detail = match &self.reindex_progress {
+                    Some(progress) => progress_detail_text(progress, elapsed, max_dir_chars),
+                    None => format!("{} s", elapsed.as_secs()),
+                };
+                ui.label(RichText::new(detail).size(11.0).color(COL_TEXT_DIM));
             });
         });
     }
@@ -2565,6 +2701,9 @@ impl SpotliteApp {
                 }
             }
             ui.add_space(2.0);
+            if self.reindexing {
+                self.draw_reindex_progress(ui, 52);
+            }
             ui.horizontal(|ui| {
                 let label = if self.reindexing {
                     "Reindexando…"
@@ -2840,7 +2979,7 @@ impl SpotliteApp {
         }
     }
 
-    fn draw_footer(&mut self, ui: &egui::Ui, footer_rect: Rect) {
+    fn draw_footer(&mut self, ui: &mut egui::Ui, footer_rect: Rect) {
         let painter = ui.painter().with_clip_rect(footer_rect);
         let button_y = footer_rect.center().y;
         let filter_label = if self.filters_dirty {
@@ -2976,7 +3115,16 @@ impl SpotliteApp {
 
         let count = self.state.hits().len();
         let total = self.state.total();
-        let left_text = if self.show_actions {
+        let reindex_elapsed = self.reindex_elapsed();
+        // Franja compacta de reindexado: visible en el footer aunque el usuario
+        // cierre los paneles de Filtros/Ajustes.
+        let compact_progress = self.reindexing.then(|| match &self.reindex_progress {
+            Some(progress) => progress_footer_text(progress, reindex_elapsed, 38),
+            None => format!("Reindexando… · {} s", reindex_elapsed.as_secs()),
+        });
+        let left_text = if let Some(text) = compact_progress {
+            text
+        } else if self.show_actions {
             if self.pending_confirm.is_some() {
                 "Confirmar acción · Enter ejecutar · Esc cancelar".to_string()
             } else {
@@ -3030,14 +3178,25 @@ impl SpotliteApp {
         } else {
             0.0
         };
-        let available = (footer_rect.right() - left_x - reserved_right).max(20.0);
+        let spinner_w = if self.reindexing { 16.0 } else { 0.0 };
+        if self.reindexing {
+            let spinner_rect =
+                Rect::from_center_size(egui::pos2(left_x + 6.0, button_y), egui::vec2(12.0, 12.0));
+            ui.put(spinner_rect, egui::Spinner::new().size(12.0));
+        }
+        let text_x = left_x + spinner_w;
+        let available = (footer_rect.right() - text_x - reserved_right).max(20.0);
         let max_chars = (available / 5.6).floor().max(8.0) as usize;
         painter.text(
-            egui::pos2(left_x, button_y),
+            egui::pos2(text_x, button_y),
             Align2::LEFT_CENTER,
             truncate_chars(&left_text, max_chars),
             FontId::proportional(11.0),
-            COL_TEXT_DIM,
+            if self.reindexing {
+                COL_ACCENT
+            } else {
+                COL_TEXT_DIM
+            },
         );
         if let Some((message, at)) = &self.status {
             if at.elapsed() < status_ttl(message) {
@@ -3157,13 +3316,30 @@ impl eframe::App for SpotliteApp {
         }
 
         while let Ok(msg) = self.reindex_rx.try_recv() {
-            self.reindexing = false;
             match msg {
+                ReindexMsg::Progress {
+                    phase,
+                    dirs,
+                    entries,
+                    excluded,
+                    current_dir,
+                } => {
+                    self.reindex_progress = Some(ReindexProgress {
+                        phase,
+                        dirs,
+                        entries,
+                        excluded,
+                        current_dir,
+                    });
+                }
                 ReindexMsg::Done {
                     index,
                     roots,
                     summary,
                 } => {
+                    self.reindexing = false;
+                    self.reindex_progress = None;
+                    self.reindex_started = None;
                     self.index = index;
                     self.roots = roots;
                     self.filters_dirty = false;
@@ -3195,10 +3371,18 @@ impl eframe::App for SpotliteApp {
                     }
                 }
                 ReindexMsg::Failed(error) => {
+                    self.reindexing = false;
+                    self.reindex_progress = None;
+                    self.reindex_started = None;
                     self.set_status(format!("Error al reindexar: {error}"));
                 }
             }
             ctx.request_repaint();
+        }
+        if self.reindexing {
+            // Mientras el hilo de reindexado sigue vivo se repinta ~10 veces por
+            // segundo para animar el spinner y refrescar el tiempo transcurrido.
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
 
         while let Ok(msg) = self.update_rx.try_recv() {
@@ -3538,42 +3722,160 @@ fn default_index_root() -> Option<PathBuf> {
     docs.is_dir().then_some(docs)
 }
 
+/// ¿Hace falta deduplicar rutas al recorrer varias raíces?
+///
+/// Con una sola raíz `walk` ya garantiza rutas únicas y reservar el conjunto
+/// sería memoria de sobra durante el pico; con cero raíces `run_reindex` ya
+/// falla antes de recorrer.
+fn needs_cross_root_dedup(root_count: usize) -> bool {
+    root_count > 1
+}
+
+/// `"Escaneando <carpeta>…"`: usa solo el nombre de la raíz y, si no lo tiene
+/// (p. ej. `C:\`), la ruta completa.
+fn scan_phase_label(root: &Path) -> String {
+    let name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| root.to_string_lossy().into_owned());
+    format!("Escaneando {name}…")
+}
+
+/// Plural simple de los contadores del progreso (`1 carpeta`, `2 carpetas`).
+fn progress_plural(count: u64) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+/// Contadores legibles del reindexado: `12 carpetas · 340 entradas · 5 excluidos · 7 s`.
+fn progress_counts_text(progress: &ReindexProgress, elapsed: Duration) -> String {
+    format!(
+        "{} carpeta{} · {} entrada{} · {} excluido{} · {} s",
+        progress.dirs,
+        progress_plural(progress.dirs),
+        progress.entries,
+        progress_plural(progress.entries),
+        progress.excluded,
+        progress_plural(progress.excluded),
+        elapsed.as_secs()
+    )
+}
+
+/// Contadores + ruta actual truncada de forma segura en UTF-8. Si no hay ruta
+/// (fases de apps/escritura/carga) devuelve solo los contadores.
+fn progress_detail_text(
+    progress: &ReindexProgress,
+    elapsed: Duration,
+    max_dir_chars: usize,
+) -> String {
+    let counts = progress_counts_text(progress, elapsed);
+    if progress.current_dir.is_empty() || max_dir_chars == 0 {
+        counts
+    } else {
+        format!(
+            "{counts} · {}",
+            truncate_chars(&progress.current_dir, max_dir_chars)
+        )
+    }
+}
+
+/// Texto compacto para la franja del footer: fase, segundos, contadores y ruta
+/// truncada, en ese orden para que el tiempo transcurrido no se pierda cuando
+/// el ancho disponible recorta el final.
+fn progress_footer_text(
+    progress: &ReindexProgress,
+    elapsed: Duration,
+    max_dir_chars: usize,
+) -> String {
+    let mut text = format!(
+        "{} · {} s · {} carpeta{} · {} entrada{} · {} excluido{}",
+        progress.phase,
+        elapsed.as_secs(),
+        progress.dirs,
+        progress_plural(progress.dirs),
+        progress.entries,
+        progress_plural(progress.entries),
+        progress.excluded,
+        progress_plural(progress.excluded)
+    );
+    if !progress.current_dir.is_empty() && max_dir_chars > 0 {
+        text.push_str(" · ");
+        text.push_str(&truncate_chars(&progress.current_dir, max_dir_chars));
+    }
+    text
+}
+
+/// Progreso de ejemplo para `SPOTLITE_SELFTEST_REINDEX=1`: permite inspeccionar
+/// el indicador en el PNG del selftest sin lanzar un reindexado real.
+fn selftest_reindex_progress() -> ReindexProgress {
+    ReindexProgress::new(
+        "Escaneando Documentos…",
+        128,
+        4_820,
+        7,
+        r"C:\Users\User\Documents\Repositorios\personales\spotlikes-windows\spotlite",
+    )
+}
+
 /// Trabajo pesado del reindexado (corre en el hilo `spotlite-reindex`): lee el
 /// snapshot vigente para conocer su raíz (o usa la raíz por defecto si aún no
 /// hay snapshot), camina el disco con las reglas de exclusión activas, suma
 /// apps, escribe el snapshot nuevo sin clonar las entradas y arma el índice.
 /// Ante cualquier fallo devuelve `Failed` sin tocar el índice vivo.
+///
+/// No reporta avance: la UI usa `run_reindex_with_progress` y esta variante
+/// queda para los tests que solo miran el resultado final.
+#[cfg(test)]
 fn run_reindex(
     settings: &ExclusionSettings,
     snapshot_path: &Path,
     fallback_root: Option<&Path>,
 ) -> ReindexMsg {
+    run_reindex_with_progress(settings, snapshot_path, fallback_root, |_| {})
+}
+
+/// Igual que `run_reindex` pero avisa el avance por `on_progress`: fases de
+/// escaneo por raíz (con `walk_with_progress` si el walker lo expone), apps de
+/// Windows, guardado en disco y carga del índice en memoria.
+fn run_reindex_with_progress<F>(
+    settings: &ExclusionSettings,
+    snapshot_path: &Path,
+    fallback_root: Option<&Path>,
+    mut on_progress: F,
+) -> ReindexMsg
+where
+    F: FnMut(ReindexProgress) + Send,
+{
     let started = Instant::now();
-    let root = match spotlite_store::read(snapshot_path) {
-        Ok(snapshot) => match filters::reindex_root(&snapshot) {
-            Some(root) => root,
-            None => match fallback_root {
-                Some(path) if path.is_dir() => {
-                    crate::app_log!(
-                        "spotlite: snapshot sin raíces existentes; indexando {}",
-                        path.display()
-                    );
-                    path.to_path_buf()
+    let mut roots: Vec<PathBuf> = match spotlite_store::read(snapshot_path) {
+        Ok(snapshot) => {
+            let existing = filters::reindex_roots(&snapshot);
+            if existing.is_empty() {
+                match fallback_root {
+                    Some(path) if path.is_dir() => {
+                        crate::app_log!(
+                            "spotlite: snapshot sin raíces existentes; indexando {}",
+                            path.display()
+                        );
+                        vec![path.to_path_buf()]
+                    }
+                    _ => {
+                        return ReindexMsg::Failed(
+                            "el snapshot no tiene raíces existentes para reindexar".to_string(),
+                        );
+                    }
                 }
-                _ => {
-                    return ReindexMsg::Failed(
-                        "el snapshot no tiene raíces existentes para reindexar".to_string(),
-                    );
-                }
-            },
-        },
+            } else {
+                existing
+            }
+        }
         Err(e) => match fallback_root {
             Some(path) if path.is_dir() => {
                 crate::app_log!(
                     "spotlite: snapshot no disponible ({e}); indexado inicial en {}",
                     path.display()
                 );
-                path.to_path_buf()
+                vec![path.to_path_buf()]
             }
             _ => {
                 return ReindexMsg::Failed(format!(
@@ -3587,20 +3889,98 @@ fn run_reindex(
         exclusion_rules: ExclusionRules::from_settings(settings),
         ..Default::default()
     };
-    let outcome = spotlite_walk::walk(&root, &options);
-    let excluded = outcome.excluded;
-    let mut entries = outcome.entries;
+    let mut entries = Vec::new();
+    let mut excluded = 0usize;
+    let mut dirs_total = 0u64;
+    {
+        // El `HashSet` de deduplicación solo se reserva con varias raíces y se
+        // libera al cerrar este bloque, apenas termina el recorrido: así no
+        // queda vivo al enumerar apps, escribir el snapshot ni armar el índice.
+        let mut seen: Option<std::collections::HashSet<String>> =
+            needs_cross_root_dedup(roots.len()).then(std::collections::HashSet::new);
+        for root in &roots {
+            let base = ReindexProgress::new(
+                scan_phase_label(root),
+                dirs_total,
+                entries.len() as u64,
+                excluded as u64,
+                root.to_string_lossy().into_owned(),
+            );
+            on_progress(base.clone());
+            let (outcome, dirs_delta) = {
+                #[cfg(spotlite_walk_progress)]
+                {
+                    let mut dirs_seen = 0u64;
+                    let on_progress = &mut on_progress;
+                    let base_ref = &base;
+                    let outcome = spotlite_walk::walk_with_progress(root, &options, |progress| {
+                        dirs_seen = progress.dirs_scanned;
+                        on_progress(ReindexProgress {
+                            phase: base_ref.phase.clone(),
+                            dirs: base_ref.dirs + progress.dirs_scanned,
+                            entries: base_ref.entries + progress.entries_found,
+                            excluded: base_ref.excluded + progress.excluded,
+                            current_dir: progress.current_dir.clone(),
+                        });
+                    });
+                    (outcome, dirs_seen)
+                }
+                #[cfg(not(spotlite_walk_progress))]
+                {
+                    // Sin `walk_with_progress` (Track A) no hay avance interno:
+                    // se emite una sola actualización al terminar la raíz.
+                    let outcome = spotlite_walk::walk(root, &options);
+                    on_progress(ReindexProgress {
+                        entries: base.entries + outcome.entries.len() as u64,
+                        excluded: base.excluded + outcome.excluded as u64,
+                        ..base.clone()
+                    });
+                    (outcome, 0)
+                }
+            };
+            dirs_total += dirs_delta;
+            excluded += outcome.excluded;
+            for entry in outcome.entries {
+                let fresh = match seen.as_mut() {
+                    Some(seen) => seen.insert(entry.path.to_lowercase()),
+                    None => true,
+                };
+                if fresh {
+                    entries.push(entry);
+                }
+            }
+        }
+    }
+    let walk_entries = entries.len() as u64;
+    let walk_excluded = excluded as u64;
+    on_progress(ReindexProgress::new(
+        "Indexando apps de Windows…",
+        dirs_total,
+        walk_entries,
+        walk_excluded,
+        "",
+    ));
     let mut apps = enumerate_shortcut_apps(&default_shortcut_roots());
     apps.extend(enumerate_uwp_apps());
     let app_count = apps.len();
     entries.extend(apps.iter().map(|app| app.to_entry()));
     let total = entries.len();
-    let root_text = root.to_string_lossy().into_owned();
+    on_progress(ReindexProgress::new(
+        "Guardando índice en disco…",
+        dirs_total,
+        total as u64,
+        walk_excluded,
+        "",
+    ));
+    let root_texts: Vec<String> = roots
+        .drain(..)
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect();
     let meta = SnapshotMeta {
         created_unix: unix_now(),
         journal_id: None,
         last_usn: None,
-        roots: vec![root_text.clone()],
+        roots: root_texts.clone(),
     };
     if let Some(parent) = snapshot_path.parent()
         && !parent.as_os_str().is_empty()
@@ -3617,12 +3997,19 @@ fn run_reindex(
             snapshot_path.display()
         ));
     }
-    let index = Arc::new(Index::from_entries(entries).with_roots([root_text.clone()]));
+    on_progress(ReindexProgress::new(
+        "Cargando índice en memoria…",
+        dirs_total,
+        total as u64,
+        walk_excluded,
+        "",
+    ));
+    let index = Arc::new(Index::from_entries(entries).with_roots(root_texts.clone()));
     let summary =
         filters::reindex_summary(total, app_count, excluded, started.elapsed().as_millis());
     ReindexMsg::Done {
         index,
-        roots: vec![root_text],
+        roots: root_texts,
         summary,
     }
 }
@@ -4081,8 +4468,54 @@ fn build_tray() -> Option<TrayHandle> {
     }
 }
 
-/// Genera un ícono RGBA simple (lente blanca sobre círculo azul) sin assets.
+/// Decodifica un PNG a RGBA8. Devuelve `(ancho, alto, bytes)` o `None` si el
+/// asset no se pudiera decodificar.
+fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?;
+    let rgba = decoded.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    Some((width, height, rgba.into_raw()))
+}
+
+/// Ícono de la ventana (barra de tareas / Alt+Tab) desde `assets/spotlite-64.png`.
+fn load_window_icon() -> Arc<egui::IconData> {
+    const SIZE: u32 = 64;
+    if let Some((width, height, rgba)) = decode_png_rgba(APP_WINDOW_PNG)
+        && width == SIZE
+        && height == SIZE
+        && rgba.len() == (SIZE * SIZE * 4) as usize
+    {
+        return Arc::new(egui::IconData {
+            rgba,
+            width,
+            height,
+        });
+    }
+    crate::app_log!("spotlite: spotlite-64.png no se pudo decodificar; usando ícono generado");
+    Arc::new(egui::IconData {
+        rgba: tray_icon_fallback_rgba(SIZE),
+        width: SIZE,
+        height: SIZE,
+    })
+}
+
+/// Ícono de la bandeja del sistema: logo real de `assets/spotlite-32.png`
+/// (solo si el PNG no decodificara se cae al generador geométrico).
 fn tray_icon_rgba(size: u32) -> Vec<u8> {
+    if size == 32
+        && let Some((width, height, rgba)) = decode_png_rgba(APP_TRAY_PNG)
+        && width == 32
+        && height == 32
+        && rgba.len() == 32 * 32 * 4
+    {
+        return rgba;
+    }
+    tray_icon_fallback_rgba(size)
+}
+
+/// Genera un ícono RGBA simple (lente blanca sobre círculo azul) sin assets.
+/// Respaldo de `tray_icon_rgba`/`load_window_icon` si un PNG faltara.
+fn tray_icon_fallback_rgba(size: u32) -> Vec<u8> {
     let mut data = vec![0u8; (size * size * 4) as usize];
     let center = (size as f32 - 1.0) / 2.0;
     let radius = size as f32 / 2.0 - 1.0;
@@ -4364,6 +4797,7 @@ mod tests {
         let root = dir.join("documentos");
         std::fs::create_dir_all(root.join("sub")).unwrap();
         std::fs::write(root.join("sub").join("inicio.txt"), b"hola").unwrap();
+        std::fs::write(root.join("sub").join("otro.txt"), b"mundo").unwrap();
         let snapshot_path = dir.join("index").join("default.bin");
         let result = run_reindex(
             &ExclusionSettings::default(),
@@ -4386,9 +4820,285 @@ mod tests {
                 let snapshot = spotlite_store::read(&snapshot_path).expect("snapshot escrito");
                 assert_eq!(snapshot.meta.roots, roots);
                 assert!(!snapshot.entries.is_empty());
+                assert_eq!(
+                    snapshot
+                        .entries
+                        .iter()
+                        .filter(|e| e.path.ends_with("inicio.txt"))
+                        .count(),
+                    1,
+                    "con una sola raíz la entrada no se duplica ni se pierde"
+                );
+                assert_eq!(
+                    snapshot
+                        .entries
+                        .iter()
+                        .filter(|e| e.path.ends_with("otro.txt"))
+                        .count(),
+                    1,
+                    "con una sola raíz se conservan todas las entradas"
+                );
             }
             ReindexMsg::Failed(error) => panic!("reindex falló: {error}"),
+            ReindexMsg::Progress { .. } => panic!("run_reindex no devuelve Progress"),
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_root_dedup_only_applies_with_multiple_roots() {
+        assert!(!needs_cross_root_dedup(0));
+        assert!(
+            !needs_cross_root_dedup(1),
+            "una sola raíz no debe reservar el HashSet de deduplicación"
+        );
+        assert!(needs_cross_root_dedup(2));
+    }
+
+    #[test]
+    fn run_reindex_multi_root_dedupes_paths_repeated_across_roots() {
+        let dir = temp_dir("multi-root-dedup");
+        let root_a = dir.join("a");
+        let root_b = root_a.join("sub");
+        std::fs::create_dir_all(&root_b).unwrap();
+        std::fs::write(root_a.join("solo_a.txt"), b"a").unwrap();
+        std::fs::write(root_b.join("repetido.txt"), b"r").unwrap();
+        let snapshot_path = dir.join("index").join("default.bin");
+        std::fs::create_dir_all(snapshot_path.parent().unwrap()).unwrap();
+        let meta = SnapshotMeta {
+            created_unix: 0,
+            journal_id: None,
+            last_usn: None,
+            roots: vec![
+                root_a.to_string_lossy().into_owned(),
+                root_b.to_string_lossy().into_owned(),
+            ],
+        };
+        spotlite_store::write_atomic_parts(&snapshot_path, &meta, &[]).expect("snapshot inicial");
+        let result = run_reindex(&ExclusionSettings::default(), &snapshot_path, None);
+        match result {
+            ReindexMsg::Done { roots, .. } => {
+                assert_eq!(roots, meta.roots, "se conservan el orden y las raíces");
+            }
+            ReindexMsg::Failed(error) => panic!("reindex falló: {error}"),
+            ReindexMsg::Progress { .. } => panic!("run_reindex no devuelve Progress"),
+        }
+        let snapshot = spotlite_store::read(&snapshot_path).expect("snapshot escrito");
+        assert_eq!(snapshot.meta.roots, meta.roots);
+        assert_eq!(
+            snapshot
+                .entries
+                .iter()
+                .filter(|e| e.path.ends_with("repetido.txt"))
+                .count(),
+            1,
+            "la ruta presente en ambas raíces debe deduplicarse"
+        );
+        assert_eq!(
+            snapshot
+                .entries
+                .iter()
+                .filter(|e| e.path.ends_with("solo_a.txt"))
+                .count(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tray_png_asset_decodes_as_32x32_with_transparent_corner_and_opaque_center() {
+        let (width, height, rgba) =
+            decode_png_rgba(APP_TRAY_PNG).expect("spotlite-32.png debe decodificar");
+        assert_eq!((width, height), (32, 32));
+        assert_eq!(rgba.len(), 32 * 32 * 4);
+        let alpha_at = |x: usize, y: usize| rgba[(y * 32 + x) * 4 + 3];
+        assert_eq!(
+            alpha_at(0, 0),
+            0,
+            "la esquina superior izquierda es transparente"
+        );
+        assert_eq!(
+            alpha_at(31, 31),
+            0,
+            "la esquina inferior derecha es transparente"
+        );
+        assert!(alpha_at(16, 16) > 200, "el centro debe ser opaco");
+        let tray = tray_icon_rgba(32);
+        assert_eq!(tray.len(), 32 * 32 * 4);
+        assert_ne!(
+            tray,
+            tray_icon_fallback_rgba(32),
+            "el ícono de bandeja usa el PNG real, no el generador"
+        );
+        assert_eq!(tray, rgba);
+    }
+
+    #[test]
+    fn window_png_asset_decodes_to_valid_egui_icon_data() {
+        let icon = load_window_icon();
+        assert_eq!((icon.width, icon.height), (64, 64));
+        assert_eq!(icon.rgba.len(), 64 * 64 * 4);
+        let (width, height, rgba) =
+            decode_png_rgba(APP_WINDOW_PNG).expect("spotlite-64.png debe decodificar");
+        assert_eq!((width, height), (64, 64));
+        assert_eq!(icon.rgba, rgba);
+        let center_alpha = rgba[(32 * 64 + 32) * 4 + 3];
+        assert!(
+            center_alpha > 200,
+            "el centro del ícono de ventana es opaco"
+        );
+        assert_eq!(
+            rgba[3], 0,
+            "la esquina del ícono de ventana es transparente"
+        );
+        let _ = egui::ViewportBuilder::default().with_icon(Arc::clone(&icon));
+    }
+
+    #[test]
+    fn ico_asset_lists_seven_sizes_including_16_32_48_256() {
+        let sizes = ico_sizes(APP_ICO).expect("header ICO válido");
+        assert_eq!(sizes.len(), 7, "tamaños: {sizes:?}");
+        for expected in [16u32, 24, 32, 48, 64, 128, 256] {
+            assert!(
+                sizes.contains(&expected),
+                "falta el tamaño {expected} en {sizes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_reindex_emits_progress_phases_before_done() {
+        let dir = temp_dir("reindex-progress");
+        let root = dir.join("documentos");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub").join("uno.txt"), b"uno").unwrap();
+        std::fs::write(root.join("sub").join("dos.txt"), b"dos").unwrap();
+        let snapshot_path = dir.join("index").join("default.bin");
+        let mut events: Vec<ReindexProgress> = Vec::new();
+        let result = run_reindex_with_progress(
+            &ExclusionSettings::default(),
+            &snapshot_path,
+            Some(root.as_path()),
+            |progress| events.push(progress),
+        );
+        assert!(
+            matches!(result, ReindexMsg::Done { .. }),
+            "el reindexado debe terminar en Done"
+        );
+        let phases: Vec<&str> = events.iter().map(|e| e.phase.as_str()).collect();
+        let first_scan = events
+            .iter()
+            .position(|e| e.phase.starts_with("Escaneando ") && e.phase.ends_with('…'))
+            .unwrap_or_else(|| panic!("falta la fase de escaneo en {phases:?}"));
+        assert_eq!(events[first_scan].phase, "Escaneando documentos…");
+        let pos = |phase: &str| {
+            events
+                .iter()
+                .position(|e| e.phase == phase)
+                .unwrap_or_else(|| panic!("falta la fase {phase:?} en {phases:?}"))
+        };
+        let apps = pos("Indexando apps de Windows…");
+        let write = pos("Guardando índice en disco…");
+        let load = pos("Cargando índice en memoria…");
+        assert!(
+            first_scan < apps && apps < write && write < load,
+            "orden de fases inesperado: {phases:?}"
+        );
+        assert_eq!(
+            load,
+            events.len() - 1,
+            "la última fase es cargar en memoria"
+        );
+        let mut prev = (0u64, 0u64, 0u64);
+        for event in &events {
+            assert!(
+                event.dirs >= prev.0 && event.entries >= prev.1 && event.excluded >= prev.2,
+                "contadores no decrecientes: {event:?} tras {prev:?}"
+            );
+            prev = (event.dirs, event.entries, event.excluded);
+        }
+        let last = events.last().unwrap();
+        assert!(last.entries >= 2, "contador final de entradas: {last:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn progress_text_shows_phase_counts_and_seconds() {
+        let progress = ReindexProgress {
+            phase: "Escaneando Documentos…".to_string(),
+            dirs: 12,
+            entries: 340,
+            excluded: 5,
+            current_dir: r"C:\Users\User\Documents".to_string(),
+        };
+        let counts = progress_counts_text(&progress, Duration::from_secs(7));
+        assert!(counts.contains("12 carpetas"), "texto: {counts}");
+        assert!(counts.contains("340 entradas"), "texto: {counts}");
+        assert!(counts.contains("5 excluidos"), "texto: {counts}");
+        assert!(counts.contains("7 s"), "texto: {counts}");
+        let detail = progress_detail_text(&progress, Duration::from_secs(7), 60);
+        assert!(detail.contains("12 carpetas"), "texto: {detail}");
+        assert!(detail.contains("7 s"), "texto: {detail}");
+        assert!(
+            detail.contains(r"C:\Users\User\Documents"),
+            "texto: {detail}"
+        );
+        let singular = ReindexProgress {
+            phase: "Guardando índice en disco…".to_string(),
+            dirs: 1,
+            entries: 1,
+            excluded: 0,
+            current_dir: String::new(),
+        };
+        let text = progress_counts_text(&singular, Duration::from_secs(0));
+        assert!(text.contains("1 carpeta "), "texto: {text}");
+        assert!(text.contains("1 entrada "), "texto: {text}");
+        assert!(text.contains("0 excluidos"), "texto: {text}");
+        assert!(text.contains("0 s"), "texto: {text}");
+        let compact = progress_detail_text(&singular, Duration::from_secs(0), 40);
+        assert!(
+            !compact.ends_with('·'),
+            "sin ruta no queda separador colgando: {compact}"
+        );
+        let footer = progress_footer_text(&progress, Duration::from_secs(7), 12);
+        assert!(
+            footer.starts_with("Escaneando Documentos… · 7 s"),
+            "footer: {footer}"
+        );
+        assert!(footer.contains("12 carpetas"), "footer: {footer}");
+        assert!(footer.ends_with('…'), "la ruta se trunca: {footer}");
+    }
+
+    #[test]
+    fn progress_text_truncates_long_paths_utf8_safe() {
+        let long_path = r"C:\Users\Usuario\Documentos\Ñandú\Proyectos\año\ configuración\ruta muy larga con tildes\sub";
+        let progress = ReindexProgress {
+            phase: "Escaneando…".to_string(),
+            dirs: 3,
+            entries: 9,
+            excluded: 0,
+            current_dir: long_path.to_string(),
+        };
+        let detail = progress_detail_text(&progress, Duration::from_secs(1), 24);
+        let dir_part = detail
+            .rsplit(" · ")
+            .next()
+            .expect("la parte final es la ruta");
+        assert!(
+            dir_part.chars().count() <= 24,
+            "ruta truncada a 24 caracteres: {dir_part:?}"
+        );
+        assert!(
+            dir_part.ends_with('…'),
+            "ruta truncada termina en …: {dir_part:?}"
+        );
+        assert!(
+            dir_part.starts_with("C:\\Users\\"),
+            "conserva el inicio: {dir_part:?}"
+        );
+        assert!(
+            long_path.starts_with(dir_part.trim_end_matches('…')),
+            "el prefijo debe corresponder a la ruta original"
+        );
     }
 }

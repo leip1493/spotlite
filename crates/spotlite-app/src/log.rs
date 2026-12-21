@@ -19,10 +19,9 @@ const MAX_LOG_BYTES: u64 = 1024 * 1024;
 static LOCK: Mutex<()> = Mutex::new(());
 
 pub fn default_log_path() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("spotlite").join("spotlite.log")
+    let local = std::env::var_os("LOCALAPPDATA");
+    let base = spotlite_config::data_dir_from(local.as_deref().and_then(|s| s.to_str()));
+    base.join("spotlite.log")
 }
 
 /// Escribe una línea en stderr y en el log (rota a `.old` si supera 1 MiB).

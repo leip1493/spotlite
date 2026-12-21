@@ -164,6 +164,130 @@ fn index_with_apps_includes_system_applications() {
 }
 
 #[test]
+fn index_without_progress_keeps_stdout_free_of_progress_lines() {
+    let tmp = TempDir::new("noprogress");
+    let root = make_fixture(&tmp);
+    let snap = tmp.path().join("plain.bin");
+    let (ok, _code, stdout, stderr) = run(&[
+        "index",
+        root.to_str().unwrap(),
+        "--out",
+        snap.to_str().unwrap(),
+    ]);
+    assert!(ok, "index failed: {stderr}");
+    assert!(
+        !stdout.contains("[PROGRESS]"),
+        "sin --progress no debe emitir progreso: {stdout}"
+    );
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 1, "stdout: {stdout}");
+    assert!(
+        lines[0].starts_with("indexed 7 entries"),
+        "stdout: {stdout}"
+    );
+}
+
+#[test]
+fn index_with_progress_streams_phases_in_order_and_writes_snapshot() {
+    let tmp = TempDir::new("progress");
+    let root = make_fixture(&tmp);
+    let snap = tmp.path().join("progress.bin");
+    let (ok, code, stdout, stderr) = run(&[
+        "index",
+        root.to_str().unwrap(),
+        "--out",
+        snap.to_str().unwrap(),
+        "--progress",
+    ]);
+    assert!(ok, "index --progress failed: {stderr}");
+    assert_ne!(code, 101, "panicked: {stderr}");
+
+    let lines: Vec<&str> = stdout.lines().collect();
+    let last = lines.last().copied().unwrap_or_default();
+    assert!(
+        last.starts_with("indexed 7 entries"),
+        "la última línea debe seguir siendo el resumen habitual: {stdout}"
+    );
+
+    let progress: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|l| l.starts_with("[PROGRESS] "))
+        .collect();
+    let scans: Vec<usize> = progress
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| l.starts_with("[PROGRESS] phase=scan "))
+        .map(|(i, _)| i)
+        .collect();
+    assert!(!scans.is_empty(), "falta phase=scan: {stdout}");
+    let apps = progress
+        .iter()
+        .position(|l| *l == "[PROGRESS] phase=apps")
+        .unwrap_or_else(|| panic!("falta phase=apps: {stdout}"));
+    let write = progress
+        .iter()
+        .position(|l| *l == "[PROGRESS] phase=write entries=7")
+        .unwrap_or_else(|| panic!("falta phase=write: {stdout}"));
+    let done = progress
+        .iter()
+        .position(|l| l.starts_with("[PROGRESS] phase=done entries=7 apps=0 excluded=0 ms="))
+        .unwrap_or_else(|| panic!("falta phase=done: {stdout}"));
+    assert!(
+        scans.iter().all(|&i| i < apps),
+        "phase=scan debe ir antes de phase=apps: {stdout}"
+    );
+    assert!(
+        apps < write && write < done,
+        "orden esperado apps → write → done: {stdout}"
+    );
+    assert_eq!(
+        done,
+        progress.len() - 1,
+        "phase=done debe ser el último evento: {stdout}"
+    );
+
+    let first_scan = progress[scans[0]];
+    assert!(
+        first_scan.contains(&format!("root={}", root.display())),
+        "scan sin root: {first_scan}"
+    );
+    for campo in ["dirs=", "entries=", "excluded=", "current="] {
+        assert!(first_scan.contains(campo), "scan sin {campo}: {first_scan}");
+    }
+
+    let snap_plain = tmp.path().join("plain-compare.bin");
+    let (ok, _c, _o, err) = run(&[
+        "index",
+        root.to_str().unwrap(),
+        "--out",
+        snap_plain.to_str().unwrap(),
+    ]);
+    assert!(ok, "index sin --progress falló: {err}");
+    let with_progress = spotlite_store::read(&snap).expect("snapshot con --progress válido");
+    let without_progress =
+        spotlite_store::read(&snap_plain).expect("snapshot sin --progress válido");
+    assert_eq!(with_progress.entries.len(), 7);
+    assert_eq!(with_progress.entries.len(), without_progress.entries.len());
+    let mut a: Vec<String> = with_progress
+        .entries
+        .iter()
+        .map(|e| e.path.to_lowercase())
+        .collect();
+    let mut b: Vec<String> = without_progress
+        .entries
+        .iter()
+        .map(|e| e.path.to_lowercase())
+        .collect();
+    a.sort();
+    b.sort();
+    assert_eq!(
+        a, b,
+        "el snapshot con --progress debe tener las mismas rutas"
+    );
+}
+
+#[test]
 fn search_with_missing_snapshot_fails_cleanly() {
     let tmp = TempDir::new("missing");
     let missing = tmp.path().join("nope.bin");
